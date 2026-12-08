@@ -103,9 +103,16 @@ HTML search box for humans.
   "config_path": "/home/u/.config/local-search/config.toml",
   "data_dir": "/home/u/.local/share/local-search",
   "data_dir_from_env": false,
-  "free_bytes": 123456789
+  "free_bytes": 123456789,
+  "max_index_gb": 0,
+  "min_free_gb": 5,
+  "storage_limit": null
 }
 ```
+
+`storage_limit` is null, or the reason the index may not grow (size limit or
+low free space; see ARCHITECTURE.md, "Storage limits").
+
 
 ### `GET /api/v1/domains`
 
@@ -116,6 +123,7 @@ deleted documents until the index is optimized).
 
 Index a document directly (for importers or notes): `{"url": "https://… | file://…", "title": "optional", "text": "…"}`.
 Replaces any document with the same URL. Response `{"indexed": url}`.
+`507` when a storage limit is reached.
 
 ### `DELETE /api/v1/documents?url=URL | ?domain=DOMAIN | ?all=true`
 
@@ -145,7 +153,9 @@ A job:
  "started_at": 1765203600, "finished_at": null}
 ```
 
-`state` is `running`, `done`, `cancelled` or `failed`. `skipped` counts pages
+`state` is `running`, `done`, `cancelled`, `failed` or `storage_full` (stopped
+by a storage limit; `last_error` says which). Starting a crawl while a limit is
+reached returns `400`. `skipped` counts pages
 blocked by robots.txt, non-HTML, too large, or `noindex`.
 
 #### `GET /api/v1/crawl`

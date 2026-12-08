@@ -146,10 +146,13 @@ impl Engine {
     pub fn start_crawl(&self, spec: &JobSpec) -> Result<JobStatus> {
         let cfg = self.config();
         let index = self.index()?;
+        if let Some(why) = storage_limit(&index, &cfg.storage) {
+            bail!("{why}; raise the limit in Settings or free some space");
+        }
         let job = Job::new(self.next_job.fetch_add(1, Ordering::Relaxed), spec, &cfg.crawl)?;
         self.jobs.lock().unwrap().push(job.clone());
         let status = job.snapshot();
-        tokio::spawn(crawler::run(job, index, cfg.crawl));
+        tokio::spawn(crawler::run(job, index, cfg.crawl, cfg.storage));
         Ok(status)
     }
 
@@ -173,6 +176,26 @@ impl Engine {
     pub fn clear_finished_jobs(&self) {
         self.jobs.lock().unwrap().retain(|j| j.snapshot().state == JobState::Running);
     }
+}
+
+const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// Why the index may not grow any more, if a storage limit is reached.
+pub fn storage_limit(index: &SearchIndex, s: &config::StorageConfig) -> Option<String> {
+    if s.max_index_gb > 0.0 {
+        let size = index::dir_size(index.dir()) as f64;
+        if size >= s.max_index_gb * GB {
+            return Some(format!("index size limit reached ({:.2} GB of {} GB)", size / GB, s.max_index_gb));
+        }
+    }
+    if s.min_free_gb > 0.0 {
+        if let Some(free) = free_bytes(index.dir()) {
+            if (free as f64) < s.min_free_gb * GB {
+                return Some(format!("drive almost full ({:.2} GB free, minimum {} GB)", free as f64 / GB, s.min_free_gb));
+            }
+        }
+    }
+    None
 }
 
 /// Install the TLS crypto provider (ring). Call before building any HTTP client.

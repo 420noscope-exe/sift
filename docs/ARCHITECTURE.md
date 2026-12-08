@@ -84,6 +84,20 @@ the copy fails, the index reopens at the old location and nothing is lost.
 Moves are refused while a crawl runs or when the target already holds an
 index.
 
+## Storage limits
+
+Two settings keep the index from filling a drive (Settings tab, or
+`storage.max_index_gb` / `storage.min_free_gb`):
+
+* **Maximum index size** (GB, default 0 = no limit): on-disk size of the index folder.
+* **Keep free on the drive** (GB, default 5): free space on the index's drive.
+
+When either is hit, running crawls stop with state `storage_full` (checked
+after each commit, every 50 pages, so a crawl can overshoot by up to ~50
+pages), new crawls are refused, and `POST /api/v1/documents` returns `507`.
+Searching and deleting keep working; delete domains and optimize, or raise
+the limit, to continue.
+
 ## Configuration
 
 TOML file, `$LSEARCH_CONFIG` or `~/.config/local-search/config.toml`
@@ -113,6 +127,8 @@ default_same_domain = true
 # data_dir = "D:\\local-search"
 writer_memory_mb = 128
 max_stored_chars = 200000
+max_index_gb = 0        # stop growing at this size; 0 = no limit
+min_free_gb = 5         # stop when the drive has less free space; 0 = off
 ```
 
 Changing `server.*` or `writer_memory_mb` needs a daemon restart; everything

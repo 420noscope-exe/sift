@@ -62,6 +62,12 @@ pub struct StorageConfig {
     pub writer_memory_mb: usize,
     /// Store at most this many characters of page text (used for snippets and /page).
     pub max_stored_chars: usize,
+    /// Stop crawling and refuse new documents once the index reaches this
+    /// size, in GB. 0 = no limit.
+    pub max_index_gb: f64,
+    /// Also stop when the index drive has less than this much free space, in
+    /// GB, so the drive never fills up. 0 = no check.
+    pub min_free_gb: f64,
 }
 
 impl Default for Config {
@@ -94,7 +100,7 @@ impl Default for CrawlConfig {
 
 impl Default for StorageConfig {
     fn default() -> Self {
-        Self { data_dir: None, writer_memory_mb: 128, max_stored_chars: 200_000 }
+        Self { data_dir: None, writer_memory_mb: 128, max_stored_chars: 200_000, max_index_gb: 0.0, min_free_gb: 5.0 }
     }
 }
 

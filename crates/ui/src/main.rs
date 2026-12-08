@@ -49,6 +49,8 @@ struct Form {
     same_domain: bool,
     writer_mb: String,
     max_chars: String,
+    max_index_gb: String,
+    min_free_gb: String,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +66,8 @@ enum Field {
     Pages,
     WriterMb,
     MaxChars,
+    MaxIndexGb,
+    MinFreeGb,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +148,8 @@ fn form_of(c: &Config) -> Form {
         same_domain: c.crawl.default_same_domain,
         writer_mb: c.storage.writer_memory_mb.to_string(),
         max_chars: c.storage.max_stored_chars.to_string(),
+        max_index_gb: c.storage.max_index_gb.to_string(),
+        min_free_gb: c.storage.min_free_gb.to_string(),
     }
 }
 
@@ -166,6 +172,11 @@ fn apply_form(c: &Config, f: &Form) -> Result<Config, String> {
     c.crawl.default_same_domain = f.same_domain;
     c.storage.writer_memory_mb = p("writer memory", &f.writer_mb)?;
     c.storage.max_stored_chars = p("stored characters", &f.max_chars)?;
+    c.storage.max_index_gb = p("maximum index size", &f.max_index_gb)?;
+    c.storage.min_free_gb = p("minimum free space", &f.min_free_gb)?;
+    if !(c.storage.max_index_gb >= 0.0 && c.storage.min_free_gb >= 0.0) {
+        return Err("storage limits must be 0 or more".into());
+    }
     Ok(c)
 }
 
@@ -439,6 +450,8 @@ impl App {
                     Field::Pages => &mut s.pages,
                     Field::WriterMb => &mut s.writer_mb,
                     Field::MaxChars => &mut s.max_chars,
+                    Field::MaxIndexGb => &mut s.max_index_gb,
+                    Field::MinFreeGb => &mut s.min_free_gb,
                 } = v;
             }
             Message::RemoteAdmin(b) => self.form.remote_admin = b,
@@ -581,6 +594,7 @@ impl App {
                 JobState::Done => text("done").style(text::success),
                 JobState::Cancelled => text("cancelled"),
                 JobState::Failed => text("failed").style(text::danger),
+                JobState::StorageFull => text("stopped: storage limit").style(text::danger),
             };
             let mut info = column![
                 row![text(format!("#{} {}", j.id, j.seeds.join(" "))).width(Length::Fill), state].spacing(10),
@@ -629,6 +643,16 @@ impl App {
                 s(&["index", "segments"]).as_u64().unwrap_or(0)
             )));
         }
+        let max_gb = self.cfg.storage.max_index_gb;
+        let size_gb = s(&["index", "size_bytes"]).as_u64().map(|b| b as f64 / (1024.0 * 1024.0 * 1024.0));
+        info = info.push(text(match (max_gb > 0.0, size_gb) {
+            (true, Some(gb)) => format!("Size limit: {max_gb} GB ({:.0}% used) · keep {} GB free", gb / max_gb * 100.0, self.cfg.storage.min_free_gb),
+            (true, None) => format!("Size limit: {max_gb} GB · keep {} GB free", self.cfg.storage.min_free_gb),
+            (false, _) => format!("Size limit: none · keep {} GB free (change on the Settings tab)", self.cfg.storage.min_free_gb),
+        }));
+        if let Some(why) = s(&["storage_limit"]).as_str() {
+            info = info.push(text(format!("Crawling is stopped: {why}.")).style(text::danger));
+        }
         let env_locked = s(&["data_dir_from_env"]).as_bool() == Some(true) || std::env::var_os("LSEARCH_DATA").is_some();
         let running = self.jobs.iter().any(|j| j.state == JobState::Running);
         let mv = column![
@@ -659,6 +683,13 @@ impl App {
             row![text(label).width(260), text_input("", value).on_input(move |v| Message::Edit(which.clone(), v))].spacing(10).align_y(iced::Alignment::Center)
         };
         let col = column![
+            text("Storage").size(18),
+            text(format!("Index location: {}  (change it on the Storage tab)", self.cfg.index_dir().display())).size(13),
+            field("Maximum index size (GB, 0 = no limit)", &f.max_index_gb, Field::MaxIndexGb),
+            field("Keep free on the drive (GB, 0 = off)", &f.min_free_gb, Field::MinFreeGb),
+            text("Crawls stop and new documents are refused when either limit is hit.").size(13),
+            field("Indexing memory (MB)", &f.writer_mb, Field::WriterMb),
+            field("Stored text per page (chars)", &f.max_chars, Field::MaxChars),
             text("Server").size(18),
             field("Bind address", &f.bind, Field::Bind),
             field("Port", &f.port, Field::Port),
@@ -673,13 +704,10 @@ impl App {
             field("Default max pages", &f.pages, Field::Pages),
             checkbox(f.respect_robots).label("Respect robots.txt").on_toggle(Message::Robots),
             checkbox(f.same_domain).label("New crawls stay on seed domains").on_toggle(Message::SameDomain),
-            text("Storage").size(18),
-            text(format!("Index location: {}  (change it on the Storage tab)", self.cfg.index_dir().display())).size(13),
-            field("Indexing memory (MB)", &f.writer_mb, Field::WriterMb),
-            field("Stored text per page (chars)", &f.max_chars, Field::MaxChars),
             button(text("Save")).style(button::success).on_press_maybe((!self.busy).then_some(Message::Save)),
         ]
-        .spacing(8);
+        .spacing(8)
+        .padding(iced::Padding { right: 16.0, ..Default::default() });
         scrollable(col).into()
     }
 }

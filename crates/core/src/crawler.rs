@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 use url::Url;
 
-use crate::config::CrawlConfig;
+use crate::config::{CrawlConfig, StorageConfig};
 use crate::extract::extract;
 use crate::index::{Page, SearchIndex, domain_of};
 
@@ -36,6 +36,8 @@ pub enum JobState {
     Running,
     Done,
     Cancelled,
+    /// Stopped by the index size or free-space limit.
+    StorageFull,
     Failed,
 }
 
@@ -129,13 +131,19 @@ enum Fetched {
 }
 
 /// Run a job to completion. Commits to the index every 50 pages and at the end.
-pub async fn run(job: Arc<Job>, index: Arc<SearchIndex>, cfg: CrawlConfig) {
-    let result = crawl(&job, &index, &cfg).await;
+pub async fn run(job: Arc<Job>, index: Arc<SearchIndex>, cfg: CrawlConfig, storage: StorageConfig) {
+    let result = crawl(&job, &index, &cfg, &storage).await;
     let commit = index.commit();
     job.update(|s| {
         s.finished_at = Some(now());
         s.queued = 0;
-        s.state = if job.cancel.load(Ordering::Relaxed) { JobState::Cancelled } else { JobState::Done };
+        s.state = if job.cancel.load(Ordering::Relaxed) {
+            JobState::Cancelled
+        } else if s.state == JobState::StorageFull {
+            JobState::StorageFull
+        } else {
+            JobState::Done
+        };
         if let Err(e) = result.and(commit) {
             s.state = JobState::Failed;
             s.last_error = Some(format!("{e:#}"));
@@ -143,7 +151,7 @@ pub async fn run(job: Arc<Job>, index: Arc<SearchIndex>, cfg: CrawlConfig) {
     });
 }
 
-async fn crawl(job: &Arc<Job>, index: &Arc<SearchIndex>, cfg: &CrawlConfig) -> Result<()> {
+async fn crawl(job: &Arc<Job>, index: &Arc<SearchIndex>, cfg: &CrawlConfig, storage: &StorageConfig) -> Result<()> {
     let spec = job.snapshot();
     crate::init_tls();
     let client = reqwest::Client::builder()
@@ -248,6 +256,15 @@ async fn crawl(job: &Arc<Job>, index: &Arc<SearchIndex>, cfg: &CrawlConfig) -> R
         if since_commit >= 50 {
             index.commit()?;
             since_commit = 0;
+            // Size is measured on disk, so check right after a commit.
+            if let Some(why) = crate::storage_limit(index, storage) {
+                tasks.abort_all();
+                job.update(|s| {
+                    s.state = JobState::StorageFull;
+                    s.last_error = Some(why);
+                });
+                return Ok(());
+            }
         }
     }
 }

@@ -65,4 +65,61 @@ async fn search_admin_and_storage() {
     assert_eq!(d["documents"], 1);
     let (s, _) = call(&app, "POST", "/api/v1/crawl", Some(json!({"seeds": []}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // A tiny size limit: no new documents, no new crawls, and stats say why.
+    let (_, mut settings) = call(&app, "GET", "/api/v1/settings", None).await;
+    settings["storage"]["max_index_gb"] = json!(1e-9);
+    call(&app, "PUT", "/api/v1/settings", Some(settings)).await;
+    let (s, r) = call(&app, "POST", "/api/v1/documents", Some(json!({"url": "https://c.org/", "text": "more"}))).await;
+    assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE, "{r}");
+    let (s, r) = call(&app, "POST", "/api/v1/crawl", Some(json!({"seeds": ["https://c.org/"]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(r["error"].as_str().unwrap().contains("limit"));
+    let (_, st) = call(&app, "GET", "/api/v1/stats", None).await;
+    assert!(st["storage_limit"].as_str().unwrap().contains("index size limit"));
+}
+
+/// A crawl stops with `storage_full` once the index passes the size limit.
+#[tokio::test]
+async fn crawl_stops_at_size_limit() {
+    use axum::extract::Path;
+    use axum::response::Html;
+    // Local site: 200 pages, each linking to the next three.
+    let site = axum::Router::new().route(
+        "/p/{n}",
+        axum::routing::get(|Path(n): Path<u32>| async move {
+            let words = "lorem ipsum dolor sit amet ".repeat(400);
+            Html(format!(
+                "<html><head><title>Page {n}</title></head><body><p>{words} {n}</p><a href=\"/p/{}\">a</a><a href=\"/p/{}\">b</a><a href=\"/p/{}\">c</a></body></html>",
+                n + 1, n + 2, n + 3
+            ))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    let mut cfg = lsearch_core::Config::default();
+    cfg.storage.data_dir = Some(tmp.path().join("data"));
+    cfg.storage.max_index_gb = 10_000.0 / (1024.0 * 1024.0 * 1024.0); // ~10 KB
+    cfg.storage.min_free_gb = 0.0;
+    cfg.crawl.per_host_delay_ms = 0;
+    cfg.crawl.respect_robots = false;
+    cfg.save(&cfg_path).unwrap();
+    let engine = lsearch_core::Engine::open(cfg_path).unwrap();
+    let job = engine
+        .start_crawl(&lsearch_core::JobSpec { seeds: vec![format!("http://127.0.0.1:{port}/p/0")], max_depth: Some(100), max_pages: Some(200), same_domain: None })
+        .unwrap();
+    let status = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let s = engine.job(job.id).unwrap();
+        if s.state != lsearch_core::JobState::Running {
+            break s;
+        }
+    };
+    assert_eq!(status.state, lsearch_core::JobState::StorageFull, "{status:?}");
+    assert!(status.indexed >= 50 && status.indexed < 200, "{status:?}");
+    assert!(status.last_error.unwrap().contains("index size limit"));
 }

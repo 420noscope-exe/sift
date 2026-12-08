@@ -169,6 +169,9 @@ async fn stats(State(engine): State<AppState>) -> ApiResult<Json<Value>> {
         "data_dir": cfg.data_dir(),
         "data_dir_from_env": std::env::var_os("LSEARCH_DATA").is_some(),
         "free_bytes": lsearch_core::free_bytes(&cfg.data_dir()),
+        "max_index_gb": cfg.storage.max_index_gb,
+        "min_free_gb": cfg.storage.min_free_gb,
+        "storage_limit": lsearch_core::storage_limit(&idx, &cfg.storage),
     })))
 }
 
@@ -190,6 +193,9 @@ async fn add_document(State(engine): State<AppState>, Json(d): Json<NewDocument>
         return Err(bad("url must be http(s):// or file://"));
     }
     let idx = engine.index()?;
+    if let Some(why) = lsearch_core::storage_limit(&idx, &engine.config().storage) {
+        return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE, why));
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as i64).unwrap_or(0);
     idx.upsert(&Page { url: d.url.clone(), title: d.title.unwrap_or_default(), text: d.text, crawled_at: now })?;
     idx.commit()?;
