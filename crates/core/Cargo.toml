@@ -19,8 +19,10 @@ texting_robots = "0.2"
 url = { version = "2", features = ["serde"] }
 toml = "1"
 fs4 = "1"
+bzip2 = "0.6"
+flate2 = "1"
 directories = "6"
-time = { version = "0.3", features = ["serde", "formatting"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 
 [dev-dependencies]
 tempfile = "3"

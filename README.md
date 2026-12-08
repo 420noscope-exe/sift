@@ -6,8 +6,9 @@ harnesses (vkllm first) can search with no API keys and no per-query cost.
 Linux and Windows.
 
 * `lsearch`: the daemon (HTTP API) and a small CLI.
-* `lsearch-ui`: an Iced desktop app to manage the index, crawls, storage
-  location and settings. It is not a search UI; search over HTTP.
+* `lsearch-ui`: an Iced desktop app to manage the index, crawls, Wikipedia
+  imports, scheduled re-crawls, storage location and limits, and settings.
+  It is not a search UI; search over HTTP.
 
 Docs: [architecture](docs/ARCHITECTURE.md) · [HTTP API](docs/API.md)
 
@@ -30,14 +31,18 @@ target/release/lsearch serve            # or: lsearch serve --port 8080
 target/release/lsearch-ui               # manage it (or press "Start server" in the UI)
 ```
 
-Crawl and search from the shell:
+Crawl, import and search from the shell:
 
 ```bash
 lsearch crawl https://docs.rs/tantivy --depth 1 --pages 50
+lsearch import simplewiki          # ~290k articles, ~0.5 GB index, ~2 min
+lsearch import enwiki --intro      # all of English Wikipedia, first sections only
 curl 'http://127.0.0.1/search?q=tantivy+query&format=json'
 ```
 
-The CLI `crawl` and `search` commands open the index themselves, so run them
+Ctrl-C stops a CLI job; the daemon resumes it later (or press Resume in the UI).
+
+The CLI `crawl`, `import` and `search` commands open the index themselves, so run them
 while the daemon is stopped; with the daemon running, use the API or the UI.
 
 ## Point vkllm (or any harness) at it

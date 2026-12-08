@@ -12,9 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iced::widget::{button, checkbox, column, container, row, rule, scrollable, space, text, text_input};
+use iced::widget::{button, checkbox, column, container, progress_bar, row, rule, scrollable, space, text, text_input};
 use iced::{Element, Length, Subscription, Task, Theme};
-use lsearch_core::{Config, Engine, JobState, JobStatus, config};
+use lsearch_core::{Config, Engine, JobKind, JobState, JobStatus, config};
 use serde_json::{Value, json};
 
 fn main() -> iced::Result {
@@ -30,6 +30,7 @@ fn main() -> iced::Result {
 enum Tab {
     Index,
     Crawl,
+    Schedules,
     Storage,
     Settings,
 }
@@ -49,6 +50,8 @@ struct Form {
     depth: String,
     pages: String,
     same_domain: bool,
+    sitemaps: bool,
+    resume_on_start: bool,
     writer_mb: String,
     max_chars: String,
     max_index_gb: String,
@@ -94,6 +97,22 @@ enum Message {
     CrawlDepth(String),
     CrawlPages(String),
     CrawlSameDomain(bool),
+    CrawlSitemaps(bool),
+    ImportSource(String),
+    ImportIntro(bool),
+    ImportMax(String),
+    StartImport,
+    Resume(u64),
+    // Schedules
+    Schedules(Vec<Value>),
+    SchedName(String),
+    SchedSeeds(String),
+    SchedDepth(String),
+    SchedPages(String),
+    SchedHours(String),
+    SaveSchedule,
+    RunSchedule(String),
+    DeleteSchedule(String),
     StartCrawl,
     Cancel(u64),
     ClearJobs,
@@ -105,6 +124,8 @@ enum Message {
     RemoteAdmin(bool),
     Robots(bool),
     SameDomain(bool),
+    Sitemaps(bool),
+    ResumeOnStart(bool),
     Save,
     Shot(Tab, iced::window::Screenshot),
 }
@@ -129,6 +150,17 @@ struct App {
     crawl_depth: String,
     crawl_pages: String,
     crawl_same_domain: bool,
+    crawl_sitemaps: bool,
+    import_source: String,
+    import_intro: bool,
+    import_max: String,
+    sched_name: String,
+    sched_seeds: String,
+    sched_depth: String,
+    sched_pages: String,
+    sched_hours: String,
+    /// From GET /api/v1/schedules.
+    schedules: Vec<Value>,
     new_dir: String,
     busy: bool,
     status: String,
@@ -150,6 +182,8 @@ fn form_of(c: &Config) -> Form {
         depth: c.crawl.default_max_depth.to_string(),
         pages: c.crawl.default_max_pages.to_string(),
         same_domain: c.crawl.default_same_domain,
+        sitemaps: c.crawl.use_sitemaps,
+        resume_on_start: c.crawl.resume_on_start,
         writer_mb: c.storage.writer_memory_mb.to_string(),
         max_chars: c.storage.max_stored_chars.to_string(),
         max_index_gb: c.storage.max_index_gb.to_string(),
@@ -174,6 +208,8 @@ fn apply_form(c: &Config, f: &Form) -> Result<Config, String> {
     c.crawl.default_max_depth = p("default depth", &f.depth)?;
     c.crawl.default_max_pages = p("default pages", &f.pages)?;
     c.crawl.default_same_domain = f.same_domain;
+    c.crawl.use_sitemaps = f.sitemaps;
+    c.crawl.resume_on_start = f.resume_on_start;
     c.storage.writer_memory_mb = p("writer memory", &f.writer_mb)?;
     c.storage.max_stored_chars = p("stored characters", &f.max_chars)?;
     c.storage.max_index_gb = p("maximum index size", &f.max_index_gb)?;
@@ -223,6 +259,16 @@ impl App {
             crawl_depth: cfg.crawl.default_max_depth.to_string(),
             crawl_pages: cfg.crawl.default_max_pages.to_string(),
             crawl_same_domain: cfg.crawl.default_same_domain,
+            crawl_sitemaps: cfg.crawl.use_sitemaps,
+            import_source: String::new(),
+            import_intro: false,
+            import_max: String::new(),
+            sched_name: String::new(),
+            sched_seeds: String::new(),
+            sched_depth: cfg.crawl.default_max_depth.to_string(),
+            sched_pages: cfg.crawl.default_max_pages.to_string(),
+            sched_hours: "24".into(),
+            schedules: Vec::new(),
             new_dir: cfg.data_dir().display().to_string(),
             cfg,
             client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap(),
@@ -250,7 +296,7 @@ impl App {
 
     /// Screenshot mode, one step per tick: show a tab, then capture it.
     fn screenshot_tick(&mut self) -> Option<Task<Message>> {
-        const TABS: [Tab; 4] = [Tab::Index, Tab::Crawl, Tab::Storage, Tab::Settings];
+        const TABS: [Tab; 5] = [Tab::Index, Tab::Crawl, Tab::Schedules, Tab::Storage, Tab::Settings];
         let (_, n) = self.shots.as_mut()?;
         *n += 1;
         let step = *n;
@@ -287,6 +333,20 @@ impl App {
                 (stats, jobs)
             },
             |(s, j)| Message::Polled(s, j),
+        )
+    }
+
+    fn load_schedules(&self) -> Task<Message> {
+        if !self.server_up {
+            return Task::none();
+        }
+        let (c, base) = (self.client.clone(), self.base.clone());
+        Task::perform(
+            async move {
+                let v = call(c, reqwest::Method::GET, format!("{base}/api/v1/schedules"), None).await.unwrap_or(Value::Null);
+                v["schedules"].as_array().cloned().unwrap_or_default()
+            },
+            Message::Schedules,
         )
     }
 
@@ -360,6 +420,9 @@ impl App {
                 if t == Tab::Index && self.server_up {
                     return self.load_domains();
                 }
+                if t == Tab::Schedules && self.server_up {
+                    return self.load_schedules();
+                }
             }
             Message::Done(r) => {
                 self.busy = false;
@@ -369,7 +432,7 @@ impl App {
                 };
                 self.cfg = Config::load(&config::config_path()).unwrap_or_else(|_| self.cfg.clone());
                 self.form = form_of(&self.cfg);
-                return Task::batch([self.poll(), self.load_domains()]);
+                return Task::batch([self.poll(), self.load_domains(), self.load_schedules()]);
             }
             Message::StartServer => {
                 // Use what the Settings tab shows, saving edits that were not saved yet.
@@ -460,6 +523,43 @@ impl App {
             Message::CrawlDepth(s) => self.crawl_depth = s,
             Message::CrawlPages(s) => self.crawl_pages = s,
             Message::CrawlSameDomain(b) => self.crawl_same_domain = b,
+            Message::CrawlSitemaps(b) => self.crawl_sitemaps = b,
+            Message::ImportSource(s) => self.import_source = s,
+            Message::ImportIntro(b) => self.import_intro = b,
+            Message::ImportMax(s) => self.import_max = s,
+            Message::StartImport => {
+                let body = json!({
+                    "source": self.import_source.trim(),
+                    "mode": if self.import_intro { "intro" } else { "full" },
+                    "max_docs": self.import_max.trim().parse::<usize>().ok(),
+                });
+                return self.admin(Method::POST, "/api/v1/import", Some(body), "Import started.");
+            }
+            Message::Resume(id) => return self.admin(Method::POST, &format!("/api/v1/crawl/{id}/resume"), None, "Resumed."),
+            Message::Schedules(v) => self.schedules = v,
+            Message::SchedName(s) => self.sched_name = s,
+            Message::SchedSeeds(s) => self.sched_seeds = s,
+            Message::SchedDepth(s) => self.sched_depth = s,
+            Message::SchedPages(s) => self.sched_pages = s,
+            Message::SchedHours(s) => self.sched_hours = s,
+            Message::SaveSchedule => {
+                let Ok(hours) = self.sched_hours.trim().parse::<f64>() else {
+                    self.status = "Every: enter a number of hours.".into();
+                    return Task::none();
+                };
+                let seeds: Vec<&str> = self.sched_seeds.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
+                let body = json!({
+                    "name": self.sched_name.trim(),
+                    "seeds": seeds,
+                    "max_depth": self.sched_depth.trim().parse::<u32>().ok(),
+                    "max_pages": self.sched_pages.trim().parse::<usize>().ok(),
+                    "every_hours": hours,
+                    "enabled": true,
+                });
+                return self.admin(Method::POST, "/api/v1/schedules", Some(body), "Schedule saved.");
+            }
+            Message::RunSchedule(n) => return self.admin(Method::POST, &format!("/api/v1/schedules/{}/run", urlencode(&n)), None, "Crawl started."),
+            Message::DeleteSchedule(n) => return self.admin(Method::DELETE, &format!("/api/v1/schedules/{}", urlencode(&n)), None, "Schedule deleted."),
             Message::StartCrawl => {
                 let seeds: Vec<&str> = self.seeds.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
                 let body = json!({
@@ -467,6 +567,7 @@ impl App {
                     "max_depth": self.crawl_depth.trim().parse::<u32>().ok(),
                     "max_pages": self.crawl_pages.trim().parse::<usize>().ok(),
                     "same_domain": self.crawl_same_domain,
+                    "use_sitemaps": self.crawl_sitemaps,
                 });
                 return self.admin(Method::POST, "/api/v1/crawl", Some(body), "Crawl started.");
             }
@@ -513,6 +614,8 @@ impl App {
             Message::RemoteAdmin(b) => self.form.remote_admin = b,
             Message::Robots(b) => self.form.respect_robots = b,
             Message::SameDomain(b) => self.form.same_domain = b,
+            Message::Sitemaps(b) => self.form.sitemaps = b,
+            Message::ResumeOnStart(b) => self.form.resume_on_start = b,
             Message::Save => {
                 let new = match apply_form(&self.cfg, &self.form) {
                     Ok(c) => c,
@@ -561,7 +664,8 @@ impl App {
         .align_y(iced::Alignment::Center);
         let header = row![
             tab("Index", Tab::Index),
-            tab("Crawl", Tab::Crawl),
+            tab("Crawl & import", Tab::Crawl),
+            tab("Schedules", Tab::Schedules),
             tab("Storage", Tab::Storage),
             tab("Settings", Tab::Settings),
             space().width(Length::Fill),
@@ -572,6 +676,7 @@ impl App {
         let body = match self.tab {
             Tab::Index => self.view_index(),
             Tab::Crawl => self.view_crawl(),
+            Tab::Schedules => self.view_schedules(),
             Tab::Storage => self.view_storage(),
             Tab::Settings => self.view_settings(),
         };
@@ -627,17 +732,37 @@ impl App {
     }
 
     fn view_crawl(&self) -> Element<'_, Message> {
-        let form = column![
-            text("Seed URLs (space or comma separated)"),
-            text_input("https://docs.rs  https://en.wikipedia.org/wiki/Rust", &self.seeds).on_input(Message::Seeds).on_submit(Message::StartCrawl),
+        let can = self.server_up && !self.busy;
+        let crawl = column![
+            text("Crawl sites").size(18),
+            text_input("Seed URLs, space or comma separated: https://docs.rs  https://doc.rust-lang.org/book/", &self.seeds)
+                .on_input(Message::Seeds)
+                .on_submit(Message::StartCrawl),
             row![
                 text("Depth"),
                 text_input("2", &self.crawl_depth).on_input(Message::CrawlDepth).width(60),
                 text("Max pages"),
                 text_input("500", &self.crawl_pages).on_input(Message::CrawlPages).width(90),
                 checkbox(self.crawl_same_domain).label("Stay on seed domains").on_toggle(Message::CrawlSameDomain),
+                checkbox(self.crawl_sitemaps).label("Use sitemaps").on_toggle(Message::CrawlSitemaps),
                 space().width(Length::Fill),
-                button(text("Start crawl")).style(button::success).on_press_maybe((self.server_up && !self.busy).then_some(Message::StartCrawl)),
+                button(text("Start crawl")).style(button::success).on_press_maybe(can.then_some(Message::StartCrawl)),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        ]
+        .spacing(8);
+        let import = column![
+            text("Import a Wikipedia dump").size(18),
+            text("A wiki name downloads its latest dump from dumps.wikimedia.org (simplewiki ≈ 0.6 GB, enwiki ≈ 42 GB download). A dump URL or a local file/folder works too. Set a size limit on the Settings tab first for big wikis.").size(13),
+            row![
+                text_input("simplewiki, enwiki, dewiki, enwiktionary, a URL, or D:\\dumps\\enwiki", &self.import_source)
+                    .on_input(Message::ImportSource)
+                    .on_submit(Message::StartImport),
+                checkbox(self.import_intro).label("Intro only (~10x smaller)").on_toggle(Message::ImportIntro),
+                text("Max articles"),
+                text_input("all", &self.import_max).on_input(Message::ImportMax).width(90),
+                button(text("Start import")).style(button::success).on_press_maybe((can && !self.import_source.trim().is_empty()).then_some(Message::StartImport)),
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center),
@@ -651,16 +776,23 @@ impl App {
                 JobState::Cancelled => text("cancelled"),
                 JobState::Failed => text("failed").style(text::danger),
                 JobState::StorageFull => text("stopped: storage limit").style(text::danger),
+                JobState::Interrupted => text("interrupted").style(text::danger),
             };
-            let mut info = column![
-                row![text(format!("#{} {}", j.id, j.seeds.join(" "))).width(Length::Fill), state].spacing(10),
-                text(format!(
+            let kind = match j.kind {
+                JobKind::Crawl => "crawl",
+                JobKind::Import => "import",
+            };
+            let counts = match j.kind {
+                JobKind::Crawl => format!(
                     "indexed {} · fetched {} · skipped {} · errors {} · queued {} · depth {} · max {}",
                     j.indexed, j.fetched, j.skipped, j.errors, j.queued, j.max_depth, j.max_pages
-                ))
-                .size(13),
-            ]
-            .spacing(2);
+                ),
+                JobKind::Import => format!("indexed {} · read {} · skipped {} · errors {} · parts left {}", j.indexed, j.fetched, j.skipped, j.errors, j.queued),
+            };
+            let mut info = column![row![text(format!("#{} {kind} {}", j.id, j.seeds.join(" "))).width(Length::Fill), state].spacing(10), text(counts).size(13)].spacing(2);
+            if let Some(p) = j.progress {
+                info = info.push(row![progress_bar(0.0..=1.0, p as f32).length(Length::Fill).girth(8), text(format!("{:.1}%", p * 100.0)).size(12)].spacing(8).align_y(iced::Alignment::Center));
+            }
             if j.state == JobState::Running {
                 if let Some(u) = &j.last_url {
                     info = info.push(text(u.clone()).size(12));
@@ -669,16 +801,100 @@ impl App {
             if let Some(e) = &j.last_error {
                 info = info.push(text(e.clone()).size(12).style(text::danger));
             }
-            let cancel = button(text("Cancel").size(13)).style(button::danger).on_press_maybe((j.state == JobState::Running).then_some(Message::Cancel(j.id)));
-            jobs = jobs.push(container(row![info.width(Length::Fill), cancel].spacing(10)).padding(8).style(container::rounded_box));
+            let action = if j.state == JobState::Running {
+                button(text("Cancel").size(13)).style(button::danger).on_press(Message::Cancel(j.id))
+            } else {
+                button(text("Resume").size(13)).style(button::primary).on_press_maybe((j.resumable && j.state.resumable() && can).then_some(Message::Resume(j.id)))
+            };
+            jobs = jobs.push(container(row![info.width(Length::Fill), action].spacing(10)).padding(8).style(container::rounded_box));
         }
         column![
-            form,
-            row![text("Crawls").size(18), space().width(Length::Fill), button(text("Clear finished").size(13)).style(button::secondary).on_press_maybe(self.server_up.then_some(Message::ClearJobs))],
+            crawl,
+            import,
+            row![text("Jobs").size(18), space().width(Length::Fill), button(text("Clear finished").size(13)).style(button::secondary).on_press_maybe(self.server_up.then_some(Message::ClearJobs))],
             scrollable(jobs).height(Length::Fill),
         ]
-        .spacing(12)
+        .spacing(14)
         .into()
+    }
+
+    fn view_schedules(&self) -> Element<'_, Message> {
+        if !self.server_up {
+            return text("Start the server to manage schedules.").into();
+        }
+        let can = !self.busy;
+        let form = column![
+            text("Re-crawl sites on a timer").size(18),
+            text("The server starts the crawl when it is due (checked every minute), skipping it while the same crawl is still running. Saving with an existing name replaces that schedule.").size(13),
+            row![
+                text("Name").width(70),
+                text_input("rust docs", &self.sched_name).on_input(Message::SchedName).width(200),
+                text("Seeds"),
+                text_input("https://docs.rs https://blog.rust-lang.org", &self.sched_seeds).on_input(Message::SchedSeeds),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+            row![
+                text("Every").width(70),
+                text_input("24", &self.sched_hours).on_input(Message::SchedHours).width(70),
+                text("hours"),
+                text("Depth"),
+                text_input("2", &self.sched_depth).on_input(Message::SchedDepth).width(60),
+                text("Max pages"),
+                text_input("500", &self.sched_pages).on_input(Message::SchedPages).width(90),
+                space().width(Length::Fill),
+                button(text("Save schedule")).style(button::success).on_press_maybe(
+                    (can && !self.sched_name.trim().is_empty() && !self.sched_seeds.trim().is_empty()).then_some(Message::SaveSchedule)
+                ),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        ]
+        .spacing(8);
+        let mut list = column![].spacing(8);
+        if self.schedules.is_empty() {
+            list = list.push(text("No schedules yet."));
+        }
+        let when = |t: Option<i64>| -> String {
+            let Some(t) = t else { return "never".into() };
+            let d = t - lsearch_core::jobs::now();
+            let ago = d < 0;
+            let m = d.unsigned_abs() / 60;
+            let s = if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{:.1} h", m as f64 / 60.0) } else { format!("{:.1} days", m as f64 / 1440.0) };
+            if ago { format!("{s} ago") } else { format!("in {s}") }
+        };
+        for v in &self.schedules {
+            let s = &v["schedule"];
+            let name = s["name"].as_str().unwrap_or_default().to_string();
+            let seeds: Vec<&str> = s["seeds"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let next = v["next_run"].as_i64().map(|n| if n <= lsearch_core::jobs::now() { "due now".to_string() } else { when(Some(n)) }).unwrap_or_else(|| "disabled".into());
+            let info = column![
+                text(format!("{name}: {}", seeds.join(" "))),
+                text(format!(
+                    "every {} h · depth {} · max {} pages · last run {} · next {next}",
+                    s["every_hours"],
+                    s["max_depth"].as_u64().map(|d| d.to_string()).unwrap_or_else(|| "default".into()),
+                    s["max_pages"].as_u64().map(|d| d.to_string()).unwrap_or_else(|| "default".into()),
+                    when(v["last_run"].as_i64()),
+                ))
+                .size(13),
+            ]
+            .spacing(2);
+            list = list.push(
+                container(
+                    row![
+                        info.width(Length::Fill),
+                        button(text("Run now").size(13)).on_press_maybe(can.then(|| Message::RunSchedule(name.clone()))),
+                        button(text("Delete").size(13)).style(button::danger).on_press_maybe(can.then(|| Message::DeleteSchedule(name.clone()))),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .padding(8)
+                .style(container::rounded_box),
+            );
+        }
+        column![form, text("Schedules").size(18), scrollable(list).height(Length::Fill)].spacing(14).into()
     }
 
     fn view_storage(&self) -> Element<'_, Message> {
@@ -760,6 +976,8 @@ impl App {
             field("Default max pages", &f.pages, Field::Pages),
             checkbox(f.respect_robots).label("Respect robots.txt").on_toggle(Message::Robots),
             checkbox(f.same_domain).label("New crawls stay on seed domains").on_toggle(Message::SameDomain),
+            checkbox(f.sitemaps).label("New crawls use the sites' sitemaps").on_toggle(Message::Sitemaps),
+            checkbox(f.resume_on_start).label("Resume interrupted crawls and imports when the server starts").on_toggle(Message::ResumeOnStart),
             button(text("Save")).style(button::success).on_press_maybe((!self.busy).then_some(Message::Save)),
         ]
         .spacing(8)

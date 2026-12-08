@@ -79,13 +79,20 @@ async fn search_admin_and_storage() {
     assert!(st["storage_limit"].as_str().unwrap().contains("index size limit"));
 }
 
-/// A crawl stops with `storage_full` once the index passes the size limit.
+/// A crawl stops with `storage_full` once the index passes the size limit,
+/// then resumes from its checkpoint; sitemap URLs are queued; schedules run.
 #[tokio::test]
 async fn crawl_stops_at_size_limit() {
     use axum::extract::Path;
     use axum::response::Html;
     // Local site: 200 pages, each linking to the next three.
-    let site = axum::Router::new().route(
+    let site = axum::Router::new()
+        .route(
+            "/sitemap.xml",
+            axum::routing::get(|| async { "<urlset><url><loc>/orphan</loc></url><url><loc>ORPHAN</loc></url></urlset>" }),
+        )
+        .route("/orphan", axum::routing::get(|| async { Html("<title>Orphan</title><p>only in the sitemap zebra</p>") }))
+        .route(
         "/p/{n}",
         axum::routing::get(|Path(n): Path<u32>| async move {
             let words = "lorem ipsum dolor sit amet ".repeat(400);
@@ -97,6 +104,15 @@ async fn crawl_stops_at_size_limit() {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    // The sitemap needs absolute URLs: patch them in now that the port is known.
+    let site = site.layer(axum::middleware::map_response(move |res: axum::response::Response| async move {
+        let (parts, body) = res.into_parts();
+        let bytes = http_body_util::BodyExt::collect(body).await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).replace("<loc>/orphan</loc>", &format!("<loc>http://127.0.0.1:{port}/orphan</loc>"));
+        let mut res = axum::response::Response::from_parts(parts, axum::body::Body::from(text));
+        res.headers_mut().remove(axum::http::header::CONTENT_LENGTH);
+        res
+    }));
     tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
 
     let tmp = tempfile::tempdir().unwrap();
@@ -110,16 +126,50 @@ async fn crawl_stops_at_size_limit() {
     cfg.save(&cfg_path).unwrap();
     let engine = lsearch_core::Engine::open(cfg_path).unwrap();
     let job = engine
-        .start_crawl(&lsearch_core::JobSpec { seeds: vec![format!("http://127.0.0.1:{port}/p/0")], max_depth: Some(100), max_pages: Some(200), same_domain: None })
+        .start_crawl(&lsearch_core::JobSpec { seeds: vec![format!("http://127.0.0.1:{port}/p/0")], max_depth: Some(100), max_pages: Some(120), ..Default::default() })
         .unwrap();
-    let status = loop {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let s = engine.job(job.id).unwrap();
-        if s.state != lsearch_core::JobState::Running {
-            break s;
+    let wait = |id: u64| {
+        let engine = engine.clone();
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let s = engine.job(id).unwrap();
+                if s.state != lsearch_core::JobState::Running {
+                    return s;
+                }
+            }
         }
     };
+    let status = wait(job.id).await;
     assert_eq!(status.state, lsearch_core::JobState::StorageFull, "{status:?}");
-    assert!(status.indexed >= 50 && status.indexed < 200, "{status:?}");
+    assert!(status.indexed >= 50 && status.indexed < 120, "{status:?}");
+    assert!(status.resumable);
     assert!(status.last_error.unwrap().contains("index size limit"));
+
+    // Raise the limit and resume: it finishes the same 120-page budget.
+    let mut c = engine.config();
+    c.storage.max_index_gb = 0.0;
+    engine.update_config(c).unwrap();
+    engine.resume_job(job.id).unwrap();
+    let status = wait(job.id).await;
+    assert_eq!(status.state, lsearch_core::JobState::Done, "{status:?}");
+    let docs = engine.index().unwrap().stats().unwrap().documents;
+    assert!((118..=121).contains(&docs), "{docs} documents, {status:?}");
+    // The sitemap-only page was found.
+    assert_eq!(engine.index().unwrap().search("zebra", 10, 0).unwrap().total, 1);
+
+    // A due schedule starts a crawl once, not twice.
+    let mut c = engine.config();
+    c.schedules.push(lsearch_core::Schedule {
+        name: "site".into(),
+        seeds: vec![format!("http://127.0.0.1:{port}/p/0")],
+        max_depth: Some(0),
+        max_pages: Some(1),
+        same_domain: None,
+        every_hours: 24.0,
+        enabled: true,
+    });
+    engine.update_config(c).unwrap();
+    assert_eq!(engine.run_due_schedules(), ["site"]);
+    assert!(engine.run_due_schedules().is_empty());
 }

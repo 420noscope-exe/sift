@@ -133,38 +133,109 @@ Exactly one selector. Response `{"deleted": 10, "documents": 1224}`.
 
 Merge segments and drop deleted documents. Can take a while. Response `{"index": {…stats…}}`.
 
-### Crawling
+### Jobs: crawls and imports
+
+Crawls and dump imports are both *jobs*. They share the `/api/v1/crawl`
+endpoints for listing, cancelling and resuming.
 
 #### `POST /api/v1/crawl` → `202`
 
 ```json
-{"seeds": ["https://docs.rs", "example.com"], "max_depth": 2, "max_pages": 500, "same_domain": true}
+{"seeds": ["https://docs.rs", "example.com"], "max_depth": 2, "max_pages": 500,
+ "same_domain": true, "use_sitemaps": true}
 ```
 
 Only `seeds` is required (scheme defaults to https); the rest default to the
-`crawl.default_*` settings. Returns the new job.
+`crawl.*` settings. With `use_sitemaps`, the URLs in each seed site's sitemaps
+(from robots.txt `Sitemap:` lines, else `/sitemap.xml`; indexes and `.gz`
+followed) are queued at depth 1. Returns the new job.
 
-A job:
+#### `POST /api/v1/import` → `202`
 
 ```json
-{"id": 1, "seeds": ["https://docs.rs/"], "max_depth": 2, "max_pages": 500, "same_domain": true,
+{"source": "enwiki", "mode": "full", "max_docs": null, "parallel": null}
+```
+
+Imports a Wikimedia CirrusSearch dump (plain article text, no crawling).
+`source` is one of:
+
+* a wiki name: `enwiki`, `simplewiki`, `dewiki`, `enwiktionary`, `frwikivoyage`, …
+  (the latest weekly dump at dumps.wikimedia.org/other/cirrus_search_index/);
+* a dump file URL (`….json.bz2`, `.json.gz`, `.json`) or a folder listing URL;
+* a local file or folder on the server's machine.
+
+`mode`: `full` (whole articles, default) or `intro` (first section only,
+roughly a tenth of the size). `max_docs` stops after that many articles.
+`parallel` sets how many dump parts are read at once (default: half the
+cores, 1 to 8). Articles are stored as `https://<lang>.wikipedia.org/wiki/<Title>`,
+the same URL a crawl would give, so the two never duplicate. Redirects and
+non-article pages are skipped.
+
+Rough sizes: simplewiki 0.6 GB download, ~290,000 articles, ~0.5 GB index
+(about 2 minutes on a laptop); enwiki ~42 GB download in 67 parts, ~7 million
+articles.
+
+#### A job
+
+```json
+{"id": 1, "kind": "crawl", "seeds": ["https://docs.rs/"], "max_depth": 2, "max_pages": 500, "same_domain": true,
  "state": "running", "fetched": 120, "indexed": 113, "skipped": 4, "errors": 3, "queued": 860,
+ "progress": null, "resumable": true,
  "last_url": "https://…", "last_error": "https://…: HTTP 404 Not Found",
  "started_at": 1765203600, "finished_at": null}
 ```
 
-`state` is `running`, `done`, `cancelled`, `failed` or `storage_full` (stopped
-by a storage limit; `last_error` says which). Starting a crawl while a limit is
-reached returns `400`. `skipped` counts pages
-blocked by robots.txt, non-HTML, too large, or `noindex`.
+| Field | Crawl | Import |
+|---|---|---|
+| `kind` | `crawl` | `import` |
+| `seeds` | seed URLs | the source |
+| `fetched` | pages fetched | documents read |
+| `skipped` | robots-blocked, non-HTML, too large, `noindex` | redirects, non-articles |
+| `queued` | URLs waiting | dump parts not finished |
+| `progress` | null | share of the download read, 0 to 1 |
+
+`state` is `running`, `done`, `cancelled`, `failed`, `storage_full` (stopped
+by a storage limit; `last_error` says which) or `interrupted` (the daemon
+stopped while it ran). Starting a job while a storage limit is reached
+returns `400`.
+
+Jobs are saved, with a checkpoint, in a `jobs` folder next to the config
+file, so they survive restarts. `resumable` is true when a checkpoint exists:
+every stopped job except one that finished (`done`). Interrupted jobs resume
+by themselves when the daemon starts (`crawl.resume_on_start`).
 
 #### `GET /api/v1/crawl`
 
-`{"jobs": [job, …]}`, newest first. Jobs are kept in memory until cleared or restart.
+`{"jobs": [job, …]}`, newest first.
 
-#### `GET /api/v1/crawl/{id}` · `POST /api/v1/crawl/{id}/cancel` · `DELETE /api/v1/crawl`
+#### `GET /api/v1/crawl/{id}` · `POST /api/v1/crawl/{id}/cancel` · `POST /api/v1/crawl/{id}/resume` · `DELETE /api/v1/crawl`
 
-One job; cancel a job (`{"cancelled": id}`); forget finished jobs.
+One job; cancel a job (`{"cancelled": id}`); resume a stopped job from its
+checkpoint (returns the job; `409` if it cannot be resumed); forget finished
+jobs and delete their checkpoints.
+
+### Schedules
+
+Crawls the daemon repeats on a timer. They are stored in the config file
+(`[[schedules]]`). Every minute the daemon starts each enabled schedule that is
+due, unless the same crawl is still running.
+
+#### `GET /api/v1/schedules`
+
+```json
+{"schedules": [{"schedule": {"name": "rust blog", "seeds": ["https://blog.rust-lang.org/"],
+  "max_depth": 1, "max_pages": 40, "same_domain": null, "every_hours": 24.0, "enabled": true},
+  "last_run": 1796748722, "next_run": 1796835122}]}
+```
+
+#### `POST /api/v1/schedules`
+
+Add a schedule, or replace the one with the same `name` (body: the
+`schedule` object above; `name`, `seeds`, `every_hours` > 0 required). Returns the list.
+
+#### `DELETE /api/v1/schedules/{name}` · `POST /api/v1/schedules/{name}/run`
+
+Delete a schedule (returns the list); start it now (`202`, returns the job).
 
 ### Settings
 

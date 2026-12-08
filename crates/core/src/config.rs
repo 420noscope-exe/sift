@@ -16,6 +16,35 @@ pub struct Config {
     pub server: ServerConfig,
     pub crawl: CrawlConfig,
     pub storage: StorageConfig,
+    /// Crawls re-run on a timer by the daemon.
+    pub schedules: Vec<Schedule>,
+}
+
+/// A crawl the daemon repeats every `every_hours`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Schedule {
+    /// Unique name (shown in the UI, keys the last-run time).
+    pub name: String,
+    pub seeds: Vec<String>,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    #[serde(default)]
+    pub max_pages: Option<usize>,
+    #[serde(default)]
+    pub same_domain: Option<bool>,
+    pub every_hours: f64,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Schedule {
+    pub fn spec(&self) -> crate::JobSpec {
+        crate::JobSpec { seeds: self.seeds.clone(), max_depth: self.max_depth, max_pages: self.max_pages, same_domain: self.same_domain, use_sitemaps: None }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +80,10 @@ pub struct CrawlConfig {
     pub default_max_depth: u32,
     pub default_max_pages: usize,
     pub default_same_domain: bool,
+    /// Queue the URLs in seed sites' sitemaps (robots.txt `Sitemap:` or /sitemap.xml).
+    pub use_sitemaps: bool,
+    /// Resume crawls and imports that were running when the daemon stopped.
+    pub resume_on_start: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,7 +105,7 @@ pub struct StorageConfig {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: ServerConfig::default(), crawl: CrawlConfig::default(), storage: StorageConfig::default() }
+        Self { server: ServerConfig::default(), crawl: CrawlConfig::default(), storage: StorageConfig::default(), schedules: Vec::new() }
     }
 }
 
@@ -94,6 +127,8 @@ impl Default for CrawlConfig {
             default_max_depth: 2,
             default_max_pages: 500,
             default_same_domain: true,
+            use_sitemaps: true,
+            resume_on_start: true,
         }
     }
 }

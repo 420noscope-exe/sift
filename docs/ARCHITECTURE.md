@@ -50,6 +50,52 @@ index itself; it can also start the daemon as a child process.
 5. Links are filtered (http/https, no binary extensions, same domain if
    asked, not seen before) and queued at depth + 1.
 
+## Imports (Wikipedia and other Wikimedia wikis)
+
+`import.rs` reads Wikimedia's CirrusSearch dumps
+(`dumps.wikimedia.org/other/cirrus_search_index/<date>/index_name=<wiki>_content/`):
+weekly, plain article text already extracted, bz2-compressed JSON lines in
+parts (enwiki: 67 parts, ~42 GB). A wiki name resolves to the newest weekly
+folder; a URL or a local file/folder works too.
+
+Parts are streamed over HTTP and decompressed on the fly (pure-Rust bzip2,
+nothing written to disk but the index), several parts at once on blocking
+threads. Each article becomes one document at its canonical wiki URL. The
+index is committed every 5,000 documents; after each commit the job saves
+how many lines of each part are in the index, so a resume skips them, and
+the storage limits are checked.
+
+## Jobs and checkpoints
+
+Crawls and imports run as jobs (`jobs.rs`). Each job has a JSON file in
+`<config dir>/jobs/<id>.json` with its status, the request that started it,
+and a checkpoint: the crawl frontier, seen URLs and pages started, or per
+import part the lines already indexed. Checkpoints are written after commits
+(at most every 20 s) and when the job stops.
+
+* **Daemon stop** (Ctrl-C, SIGTERM): running jobs are stopped, saved as
+  `interrupted`, and resumed at the next start (`crawl.resume_on_start`).
+  If the daemon is killed, the last checkpoint is used: a crawl may refetch
+  a few pages, an import re-reads up to one commit's worth of lines.
+* **Storage limit, cancel, failure:** the job keeps its checkpoint and can be
+  resumed from the UI or `POST /api/v1/crawl/{id}/resume`.
+* **Done:** the checkpoint is dropped; the status stays for history until
+  "Clear finished".
+
+## Sitemaps
+
+With `use_sitemaps` (default on), a crawl first reads each seed site's
+sitemaps (robots.txt `Sitemap:` lines, else `/sitemap.xml`; sitemap indexes
+and gzipped sitemaps followed, up to 20 files and 2 x `max_pages` URLs) and
+queues those URLs at depth 1. This finds pages that no link reaches.
+
+## Schedules
+
+`[[schedules]]` in the config: name, seeds, depth, pages, `every_hours`,
+`enabled`. The daemon checks once a minute and starts a schedule's crawl when
+it is due and not already running. Last start times live in
+`<config dir>/jobs/schedules.json`. Re-crawling a page replaces its old copy.
+
 ## Index
 
 Tantivy (Rust's Lucene equivalent) in `<data_dir>/index`, memory-mapped.
@@ -129,6 +175,14 @@ writer_memory_mb = 128
 max_stored_chars = 200000
 max_index_gb = 0        # stop growing at this size; 0 = no limit
 min_free_gb = 5         # stop when the drive has less free space; 0 = off
+
+[[schedules]]
+name = "rust blog"
+seeds = ["https://blog.rust-lang.org/"]
+max_depth = 1
+max_pages = 40
+every_hours = 24.0
+enabled = true
 ```
 
 Changing `server.*` or `writer_memory_mb` needs a daemon restart; everything
@@ -156,8 +210,6 @@ else applies to the next crawl or search.
 
 ## Planned (not built yet)
 
-* Persistent crawl frontier, so a big crawl survives a restart.
-* Scheduled re-crawls of seed lists.
-* Dump importers (Wikipedia, documentation sets) for breadth without crawling.
+* Ranking boosts from Wikipedia's popularity and incoming-link counts.
 * Language detection, stemming per language, duplicate-content detection.
-* Sitemap.xml discovery.
+* Other dump formats (Kiwix ZIM, documentation sets).

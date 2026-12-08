@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! lsearch serve [--bind ADDR] [--port N]   run the HTTP API (default 127.0.0.1:80)
-//! lsearch crawl URL... [--depth N] [--pages N] [--any-domain]
+//! lsearch crawl URL... [--depth N] [--pages N] [--any-domain] [--no-sitemaps]
 //!                                          one-off crawl into the index, then exit
+//! lsearch import SOURCE [--intro] [--max N] [--parallel N]
+//!                                          import a Wikimedia dump (enwiki, simplewiki,
+//!                                          a dump URL, or a local file/folder)
 //! lsearch search QUERY...                  query the index from the shell
 //! lsearch config                           print the config path and current settings
 //! ```
@@ -11,18 +14,18 @@
 use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context, Result, bail};
-use lsearch_core::{Engine, JobSpec, JobState, config};
+use lsearch_core::{Engine, ImportMode, ImportSpec, JobSpec, JobState, JobStatus, config};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  lsearch serve [--bind ADDR] [--port N]\n  lsearch crawl URL... [--depth N] [--pages N] [--any-domain]\n  lsearch search QUERY...\n  lsearch config"
+        "usage:\n  lsearch serve [--bind ADDR] [--port N]\n  lsearch crawl URL... [--depth N] [--pages N] [--any-domain] [--no-sitemaps]\n  lsearch import SOURCE [--intro] [--max N] [--parallel N]\n  lsearch search QUERY...\n  lsearch config"
     );
     std::process::exit(2);
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_writer(std::io::stderr).with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr())).with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
     let rest = &args[1..];
@@ -30,6 +33,17 @@ async fn main() -> Result<()> {
     match cmd.as_str() {
         "serve" => serve(engine, rest).await,
         "crawl" => crawl(engine, rest).await,
+        "import" => {
+            let Some(source) = rest.iter().find(|a| !a.starts_with("--") && !is_flag_value(rest, a)) else { usage() };
+            let spec = ImportSpec {
+                source: source.clone(),
+                mode: if rest.iter().any(|a| a == "--intro") { ImportMode::Intro } else { ImportMode::Full },
+                max_docs: flag(rest, "--max").map(str::parse).transpose().context("--max")?,
+                parallel: flag(rest, "--parallel").map(str::parse).transpose().context("--parallel")?,
+            };
+            let job = engine.start_import(&spec)?;
+            wait(&engine, job).await
+        }
         "search" => {
             let r = engine.index()?.search(&rest.join(" "), 10, 0)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
@@ -41,6 +55,11 @@ async fn main() -> Result<()> {
         }
         _ => usage(),
     }
+}
+
+/// True when `a` is the value of a flag like `--max N`.
+fn is_flag_value(args: &[String], a: &String) -> bool {
+    args.windows(2).any(|w| std::ptr::eq(&w[1], a) && matches!(w[0].as_str(), "--max" | "--parallel" | "--depth" | "--pages"))
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -64,15 +83,47 @@ async fn serve(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
         tracing::warn!("listening on {bind}: search is reachable from the network; admin stays loopback-only unless server.remote_admin");
     }
     tracing::info!("local-search on http://{addr}  (index: {})", engine.config().index_dir().display());
+    let resumed = engine.resume_interrupted();
+    if !resumed.is_empty() {
+        tracing::info!("resumed interrupted jobs {resumed:?}");
+    }
+    // Scheduled re-crawls: check once a minute.
+    let sched = engine.clone();
+    tokio::spawn(async move {
+        loop {
+            let started = sched.run_due_schedules();
+            if !started.is_empty() {
+                tracing::info!("scheduled crawls started: {started:?}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
     let app = lsearch_server::router(engine.clone()).layer(axum::middleware::from_fn(lsearch_server::security_headers));
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
-    // Flush anything crawled but not yet committed.
+    // Stop jobs so they save resumable checkpoints, then flush the index.
+    tracing::info!("shutting down: saving running jobs");
+    let e = engine.clone();
+    tokio::task::spawn_blocking(move || e.shutdown()).await?;
     engine.index()?.commit()?;
     Ok(())
+}
+
+/// Ctrl-C, or SIGTERM on Unix (systemd stop).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 async fn crawl(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
@@ -81,7 +132,7 @@ async fn crawl(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "--depth" | "--pages" => i += 2,
-            "--any-domain" => i += 1,
+            "--any-domain" | "--no-sitemaps" => i += 1,
             s => {
                 seeds.push(s.to_string());
                 i += 1;
@@ -93,12 +144,27 @@ async fn crawl(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
         max_depth: flag(args, "--depth").map(str::parse).transpose()?,
         max_pages: flag(args, "--pages").map(str::parse).transpose()?,
         same_domain: args.iter().any(|a| a == "--any-domain").then_some(false),
+        use_sitemaps: args.iter().any(|a| a == "--no-sitemaps").then_some(false),
     };
     let job = engine.start_crawl(&spec)?;
+    wait(&engine, job).await
+}
+
+/// Print progress until a job ends. Ctrl-C stops it resumably.
+async fn wait(engine: &std::sync::Arc<Engine>, job: JobStatus) -> Result<()> {
+    let e = engine.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("stopping; `lsearch serve` resumes the job when it starts");
+            // Saved as interrupted, like a daemon shutdown.
+            let _ = tokio::task::spawn_blocking(move || e.shutdown()).await;
+        }
+    });
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let s = engine.job(job.id).unwrap();
-        eprintln!("fetched {} indexed {} skipped {} errors {} queued {}", s.fetched, s.indexed, s.skipped, s.errors, s.queued);
+        let pct = s.progress.map(|p| format!(" {:.1}%", p * 100.0)).unwrap_or_default();
+        eprintln!("read {} indexed {} skipped {} errors {} queued {}{pct}", s.fetched, s.indexed, s.skipped, s.errors, s.queued);
         if s.state != JobState::Running {
             if let Some(e) = s.last_error {
                 eprintln!("last error: {e}");

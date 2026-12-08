@@ -11,7 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use lsearch_core::{Config, Engine, JobSpec, Page, SearchResults};
+use lsearch_core::{Config, Engine, ImportSpec, JobSpec, Page, Schedule, SearchResults};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -46,6 +46,11 @@ pub fn router(engine: AppState) -> Router {
         .route("/api/v1/crawl", get(list_jobs).post(start_job).delete(clear_jobs))
         .route("/api/v1/crawl/{id}", get(get_job))
         .route("/api/v1/crawl/{id}/cancel", post(cancel_job))
+        .route("/api/v1/crawl/{id}/resume", post(resume_job))
+        .route("/api/v1/import", post(start_import))
+        .route("/api/v1/schedules", get(list_schedules).post(put_schedule))
+        .route("/api/v1/schedules/{name}", axum::routing::delete(delete_schedule))
+        .route("/api/v1/schedules/{name}/run", post(run_schedule))
         .route("/api/v1/settings", get(get_settings).put(put_settings))
         .route("/api/v1/storage/move", post(move_storage))
         .route_layer(middleware::from_fn_with_state(engine.clone(), admin_guard));
@@ -250,6 +255,64 @@ async fn get_job(State(engine): State<AppState>, Path(id): Path<u64>) -> ApiResu
 
 async fn cancel_job(State(engine): State<AppState>, Path(id): Path<u64>) -> ApiResult<Json<Value>> {
     if engine.cancel_job(id) { Ok(Json(json!({ "cancelled": id }))) } else { Err(ApiError(StatusCode::NOT_FOUND, format!("no crawl job {id}"))) }
+}
+
+async fn resume_job(State(engine): State<AppState>, Path(id): Path<u64>) -> ApiResult<Json<Value>> {
+    let s = engine.resume_job(id).map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    Ok(Json(json!(s)))
+}
+
+async fn start_import(State(engine): State<AppState>, Json(spec): Json<ImportSpec>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let status = engine.start_import(&spec).map_err(|e| bad(format!("{e:#}")))?;
+    Ok((StatusCode::ACCEPTED, Json(json!(status))))
+}
+
+fn schedule_list(engine: &Engine) -> Value {
+    let runs = engine.schedule_runs();
+    let list: Vec<Value> = engine
+        .config()
+        .schedules
+        .iter()
+        .map(|s| {
+            let last = runs.get(&s.name).copied();
+            let next = if s.enabled { Some(last.map_or(0, |l| l + (s.every_hours * 3600.0) as i64)) } else { None };
+            json!({ "schedule": s, "last_run": last, "next_run": next })
+        })
+        .collect();
+    json!({ "schedules": list })
+}
+
+async fn list_schedules(State(engine): State<AppState>) -> Json<Value> {
+    Json(schedule_list(&engine))
+}
+
+/// Add a schedule, or replace the one with the same name.
+async fn put_schedule(State(engine): State<AppState>, Json(s): Json<Schedule>) -> ApiResult<Json<Value>> {
+    if s.name.trim().is_empty() || s.seeds.iter().all(|x| x.trim().is_empty()) || !(s.every_hours > 0.0) {
+        return Err(bad("a schedule needs a name, seeds and every_hours > 0"));
+    }
+    let mut cfg = engine.config();
+    cfg.schedules.retain(|x| x.name != s.name);
+    cfg.schedules.push(s);
+    engine.update_config(cfg)?;
+    Ok(Json(schedule_list(&engine)))
+}
+
+async fn delete_schedule(State(engine): State<AppState>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
+    let mut cfg = engine.config();
+    let before = cfg.schedules.len();
+    cfg.schedules.retain(|x| x.name != name);
+    if cfg.schedules.len() == before {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no schedule {name:?}")));
+    }
+    engine.update_config(cfg)?;
+    Ok(Json(schedule_list(&engine)))
+}
+
+async fn run_schedule(State(engine): State<AppState>, Path(name): Path<String>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let s = engine.config().schedules.into_iter().find(|x| x.name == name).ok_or(ApiError(StatusCode::NOT_FOUND, format!("no schedule {name:?}")))?;
+    let status = engine.start_crawl(&s.spec()).map_err(|e| bad(format!("{e:#}")))?;
+    Ok((StatusCode::ACCEPTED, Json(json!(status))))
 }
 
 async fn clear_jobs(State(engine): State<AppState>) -> Json<Value> {
