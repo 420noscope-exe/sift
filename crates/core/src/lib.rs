@@ -33,6 +33,8 @@ pub struct Engine {
     next_job: AtomicU64,
     /// Job files (status + checkpoint), next to the config file.
     jobs_dir: PathBuf,
+    /// `POST /api/v1/shutdown` asks the daemon to stop gracefully.
+    pub stop_requested: tokio::sync::Notify,
 }
 
 /// What `update_config` changed that needs a daemon restart.
@@ -56,6 +58,7 @@ impl Engine {
             jobs: Mutex::new(jobs),
             next_job: AtomicU64::new(next),
             jobs_dir,
+            stop_requested: tokio::sync::Notify::new(),
         }))
     }
 

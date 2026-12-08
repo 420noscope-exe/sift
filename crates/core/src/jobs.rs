@@ -47,6 +47,9 @@ pub struct JobStatus {
     pub seeds: Vec<String>,
     pub max_depth: u32,
     pub max_pages: usize,
+    /// Crawl: cap per site, if any.
+    #[serde(default)]
+    pub max_pages_per_site: Option<usize>,
     pub same_domain: bool,
     pub state: JobState,
     /// Crawl: pages fetched. Import: documents read.
@@ -67,6 +70,16 @@ pub struct JobStatus {
     /// A checkpoint exists, so `POST /api/v1/crawl/{id}/resume` works.
     #[serde(default)]
     pub resumable: bool,
+    /// Pages (crawl) or documents (import) indexed per minute, over the last minute.
+    #[serde(default)]
+    pub per_minute: f64,
+    /// Crawl: distinct sites with URLs waiting. Each site gets one request per
+    /// `delay_ms`, so a crawl of few sites is limited by the delay.
+    #[serde(default)]
+    pub sites_queued: usize,
+    /// Crawl: delay between requests to the same site, in ms.
+    #[serde(default)]
+    pub delay_ms: u64,
 }
 
 impl JobStatus {
@@ -77,6 +90,7 @@ impl JobStatus {
             seeds,
             max_depth: 0,
             max_pages: 0,
+            max_pages_per_site: None,
             same_domain: false,
             state: JobState::Running,
             fetched: 0,
@@ -90,6 +104,9 @@ impl JobStatus {
             started_at: now(),
             finished_at: None,
             resumable: false,
+            per_minute: 0.0,
+            sites_queued: 0,
+            delay_ms: 0,
         }
     }
 }
@@ -113,6 +130,34 @@ pub struct Job {
     /// Where the job file lives (None in tests without persistence).
     file: Option<PathBuf>,
     last_save: Mutex<Option<Instant>>,
+}
+
+/// Events per minute over a sliding one-minute window.
+#[derive(Default)]
+pub struct Rate {
+    times: std::collections::VecDeque<Instant>,
+    started: Option<Instant>,
+}
+
+impl Rate {
+    pub fn tick(&mut self, n: usize) -> f64 {
+        let now = Instant::now();
+        self.started.get_or_insert(now);
+        for _ in 0..n.min(100_000) {
+            self.times.push_back(now);
+        }
+        self.rate()
+    }
+
+    pub fn rate(&mut self) -> f64 {
+        let now = Instant::now();
+        while self.times.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+            self.times.pop_front();
+        }
+        // Before a full minute has passed, scale up from the time so far.
+        let window = self.started.map_or(60.0, |s| now.duration_since(s).as_secs_f64().clamp(5.0, 60.0));
+        self.times.len() as f64 * 60.0 / window
+    }
 }
 
 pub fn now() -> i64 {

@@ -38,9 +38,14 @@ index itself; it can also start the daemon as a child process.
 
 1. **Crawl job** (`POST /api/v1/crawl` or the Crawl tab): seed URLs, max
    depth, max pages, stay-on-seed-domains.
-2. The crawler runs breadth-first. For each host it fetches `robots.txt`
-   once (when `respect_robots`), and spaces requests by `per_host_delay_ms`.
-   Up to `concurrency` fetches run in parallel across hosts.
+2. The crawler keeps one queue per site; sites take turns, so a crawl of many
+   sites fetches from all of them at once. Each site's `robots.txt` (when
+   `respect_robots`) and sitemaps are fetched in the background, so fetching
+   starts within a second or two however many seeds there are. Requests to one
+   site are spaced by `per_host_delay_ms` (or the crawl's `delay_ms`, or a
+   longer robots.txt `Crawl-delay`); up to `concurrency` (default 32) fetches
+   run at once overall. Measured locally: ~10,000 pages/min with no delay;
+   150 sites at 1000 ms ≈ 6,000-7,500 pages/min; one site at 1000 ms = 60/min.
 3. Each response is checked (HTML only, under `max_page_bytes`, no
    `noindex`), then `extract` pulls the title, readable text (prefers
    `<main>`/`<article>`, drops scripts, nav, footers) and links.
@@ -161,7 +166,7 @@ remote_admin = false    # admin API from other machines
 [crawl]
 user_agent = "local-search/0.1.0 (+personal crawler)"
 per_host_delay_ms = 1000
-concurrency = 8
+concurrency = 32
 request_timeout_secs = 20
 max_page_bytes = 5242880
 respect_robots = true
@@ -171,7 +176,7 @@ default_same_domain = true
 
 [storage]
 # data_dir = "D:\\local-search"
-writer_memory_mb = 128
+writer_memory_mb = 128  # capped at 4096; more never helps since jobs commit often
 max_stored_chars = 200000
 max_index_gb = 0        # stop growing at this size; 0 = no limit
 min_free_gb = 5         # stop when the drive has less free space; 0 = off

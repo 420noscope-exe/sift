@@ -34,6 +34,15 @@ pub struct JobSpec {
     /// Also queue the URLs listed in the seed sites' sitemaps.
     #[serde(default)]
     pub use_sitemaps: Option<bool>,
+    /// Delay between requests to the same site for this crawl, in ms
+    /// (default `crawl.per_host_delay_ms`). A robots.txt `Crawl-delay` that is
+    /// longer wins when robots.txt is respected.
+    #[serde(default)]
+    pub delay_ms: Option<u64>,
+    /// Stop taking pages from a site after this many (default: no per-site cap,
+    /// only `max_pages` for the whole crawl). Useful with many seeds.
+    #[serde(default)]
+    pub max_pages_per_site: Option<usize>,
 }
 
 /// Where a crawl got to.
@@ -54,6 +63,8 @@ pub fn new_status(id: u64, spec: &JobSpec, cfg: &CrawlConfig) -> Result<JobStatu
     s.max_depth = spec.max_depth.unwrap_or(cfg.default_max_depth);
     s.max_pages = spec.max_pages.unwrap_or(cfg.default_max_pages).max(1);
     s.same_domain = spec.same_domain.unwrap_or(cfg.default_same_domain);
+    s.delay_ms = spec.delay_ms.unwrap_or(cfg.per_host_delay_ms);
+    s.max_pages_per_site = spec.max_pages_per_site;
     Ok(s)
 }
 
@@ -105,27 +116,49 @@ pub(crate) fn finish(job: &Job, result: Result<()>, commit: Result<()>, checkpoi
 pub async fn run(job: Arc<Job>, index: Arc<SearchIndex>, cfg: CrawlConfig, storage: StorageConfig, resume: bool) {
     let spec: JobSpec = serde_json::from_value(job.spec.clone()).unwrap_or_default();
     let use_sitemaps = spec.use_sitemaps.unwrap_or(cfg.use_sitemaps);
-    let mut state = Crawl::default();
+    let mut state = Crawl { per_site_cap: spec.max_pages_per_site, ..Default::default() };
     let result = state.crawl(&job, &index, &cfg, &storage, resume, use_sitemaps).await;
-    let commit = index.commit();
+    let idx = index.clone();
+    let commit = tokio::task::spawn_blocking(move || idx.commit()).await.unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
     let cp = serde_json::to_value(state.checkpoint()).ok();
-    job.update(|s| s.queued = state.frontier.len() + state.in_flight.len());
+    job.update(|s| s.queued = state.queued + state.in_flight.len());
     finish(&job, result, commit, cp);
 }
 
+/// Crawl state. URLs wait in one queue per site, and sites take turns, so a
+/// crawl of many sites fetches from all of them in parallel and no site's
+/// backlog holds up the others.
 #[derive(Default)]
 struct Crawl {
-    frontier: VecDeque<(Url, u32)>,
+    queues: HashMap<String, VecDeque<(Url, u32)>>,
+    /// Sites with URLs waiting, in turn order.
+    order: VecDeque<String>,
+    queued: usize,
     seen: HashSet<String>,
     /// Fetches started but not finished: re-queued in checkpoints.
     in_flight: HashMap<String, u32>,
     started: usize,
+    /// Pages started per domain, for `max_pages_per_site`.
+    per_site: HashMap<String, usize>,
+    per_site_cap: Option<usize>,
 }
 
 impl Crawl {
+    fn push(&mut self, url: Url, depth: u32) {
+        let host = url.host_str().unwrap_or_default().to_string();
+        let q = self.queues.entry(host.clone()).or_default();
+        if q.is_empty() {
+            self.order.push_back(host);
+        }
+        q.push_back((url, depth));
+        self.queued += 1;
+    }
+
     fn checkpoint(&self) -> Checkpoint {
         let mut frontier: Vec<(String, u32)> = self.in_flight.iter().map(|(u, d)| (u.clone(), *d)).collect();
-        frontier.extend(self.frontier.iter().map(|(u, d)| (u.to_string(), *d)));
+        for host in &self.order {
+            frontier.extend(self.queues[host].iter().map(|(u, d)| (u.to_string(), *d)));
+        }
         Checkpoint { frontier, seen: self.seen.iter().cloned().collect(), started: self.started.saturating_sub(self.in_flight.len()) }
     }
 
@@ -135,75 +168,126 @@ impl Crawl {
         let client = reqwest::Client::builder()
             .user_agent(&cfg.user_agent)
             .timeout(Duration::from_secs(cfg.request_timeout_secs))
+            .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::limited(5))
             .build()?;
         let domains: HashSet<String> = spec.seeds.iter().map(|s| domain_of(s)).collect();
-
         let restored = if resume { job.checkpoint().and_then(|v| serde_json::from_value::<Checkpoint>(v).ok()) } else { None };
+        let fresh = restored.is_none();
         if let Some(cp) = restored {
             self.seen = cp.seen.into_iter().collect();
-            self.frontier = cp.frontier.into_iter().filter_map(|(u, d)| Some((Url::parse(&u).ok()?, d))).collect();
+            for (u, d) in cp.frontier {
+                if let Ok(u) = Url::parse(&u) {
+                    self.push(u, d);
+                }
+            }
             self.started = cp.started;
         } else {
             for s in &spec.seeds {
                 if self.seen.insert(s.clone()) {
-                    self.frontier.push_back((Url::parse(s)?, 0));
-                }
-            }
-            if use_sitemaps && spec.max_depth > 0 {
-                for seed in &spec.seeds {
-                    let Ok(seed) = Url::parse(seed) else { continue };
-                    let urls = sitemap_urls(&client, &seed, spec.max_pages * 2).await;
-                    let n = urls.len();
-                    for u in urls {
-                        if spec.same_domain && !domains.contains(&domain_of(u.as_str())) {
-                            continue;
-                        }
-                        if self.seen.insert(u.to_string()) {
-                            self.frontier.push_back((u, 1));
-                        }
-                    }
-                    if n > 0 {
-                        tracing::info!("sitemap of {seed}: {n} URLs");
-                    }
+                    self.push(Url::parse(s)?, 0);
                 }
             }
         }
+        // Saved before anything slow happens, so a restart never loses the job.
         job.save(serde_json::to_value(self.checkpoint()).ok(), true);
 
+        // Sitemaps are read in the background, 16 sites at a time, and their
+        // URLs join the queues as they arrive: fetching starts right away.
+        let mut sitemap_tasks: JoinSet<Vec<Url>> = JoinSet::new();
+        if fresh && use_sitemaps && spec.max_depth > 0 {
+            let limit = Arc::new(tokio::sync::Semaphore::new(16));
+            let per_seed = self.per_site_cap.unwrap_or(spec.max_pages).min(spec.max_pages).saturating_mul(2).clamp(10, 100_000);
+            for seed in &spec.seeds {
+                let Ok(seed) = Url::parse(seed) else { continue };
+                let (client, limit) = (client.clone(), limit.clone());
+                sitemap_tasks.spawn(async move {
+                    let _permit = limit.acquire_owned().await;
+                    // A slow or huge sitemap must not hold the crawl's end forever.
+                    tokio::time::timeout(Duration::from_secs(120), sitemap_urls(&client, &seed, per_seed)).await.unwrap_or_default()
+                });
+            }
+        }
+
+        // robots.txt is fetched in the background per site; a site waits until it arrives.
         let mut robots: HashMap<String, Option<Arc<texting_robots::Robot>>> = HashMap::new();
+        let mut robots_tasks: JoinSet<(String, Option<texting_robots::Robot>)> = JoinSet::new();
+        let mut robots_pending: HashSet<String> = HashSet::new();
         let mut next_ok: HashMap<String, Instant> = HashMap::new();
-        let delay = Duration::from_millis(cfg.per_host_delay_ms);
+        // Old job files have no delay: use the current setting.
+        let delay_ms = if job.spec.get("delay_ms").is_some_and(|v| !v.is_null()) { spec.delay_ms } else { cfg.per_host_delay_ms };
+        job.update(|s| s.delay_ms = delay_ms);
+        let delay = Duration::from_millis(delay_ms);
+        let mut rate = crate::jobs::Rate::default();
         let mut tasks: JoinSet<(u32, String, Result<Fetched>)> = JoinSet::new();
         let mut since_commit = 0usize;
+        let concurrency = cfg.concurrency.max(1);
 
         loop {
             if job.cancelled() {
                 tasks.abort_all();
+                sitemap_tasks.abort_all();
+                robots_tasks.abort_all();
                 return Ok(());
             }
-            // Start fetches for hosts that are ready, up to the concurrency limit.
-            let mut i = 0;
-            while tasks.len() < cfg.concurrency.max(1) && self.started < spec.max_pages && i < self.frontier.len() {
-                let host = self.frontier[i].0.host_str().unwrap_or_default().to_string();
-                if next_ok.get(&host).is_some_and(|t| *t > Instant::now()) {
-                    i += 1;
+            // Give each site with a URL waiting a turn, up to the concurrency limit.
+            let now = Instant::now();
+            for _ in 0..self.order.len() {
+                if tasks.len() >= concurrency || self.started >= spec.max_pages {
+                    break;
+                }
+                let Some(host) = self.order.pop_front() else { break };
+                if cfg.respect_robots && !robots.contains_key(&host) {
+                    if robots_pending.insert(host.clone()) {
+                        let (client, agent, h) = (client.clone(), cfg.user_agent.clone(), host.clone());
+                        let probe = self.queues[&host].front().map(|(u, _)| u.clone());
+                        robots_tasks.spawn(async move {
+                            let r = match probe {
+                                Some(u) => fetch_robots(&client, &u, &agent).await,
+                                None => None,
+                            };
+                            (h, r)
+                        });
+                    }
+                    self.order.push_back(host);
                     continue;
                 }
-                let (url, depth) = self.frontier.remove(i).unwrap();
-                if cfg.respect_robots {
-                    if !robots.contains_key(&host) {
-                        let r = fetch_robots(&client, &url, &cfg.user_agent).await.map(Arc::new);
-                        robots.insert(host.clone(), r);
-                    }
-                    if let Some(Some(r)) = robots.get(&host) {
-                        if !r.allowed(url.as_str()) {
-                            job.update(|s| s.skipped += 1);
-                            continue;
-                        }
+                if next_ok.get(&host).is_some_and(|t| *t > now) {
+                    self.order.push_back(host);
+                    continue;
+                }
+                let q = self.queues.get_mut(&host).unwrap();
+                let (url, depth) = q.pop_front().unwrap();
+                self.queued -= 1;
+                let empty = q.is_empty();
+                if empty {
+                    self.queues.remove(&host);
+                } else {
+                    self.order.push_back(host.clone());
+                }
+                let robot = robots.get(&host).cloned().flatten();
+                if let Some(r) = &robot {
+                    if !r.allowed(url.as_str()) {
+                        job.update(|s| s.skipped += 1);
+                        continue;
                     }
                 }
-                next_ok.insert(host, Instant::now() + delay);
+                let domain = domain_of(url.as_str());
+                if let Some(cap) = self.per_site_cap {
+                    let n = self.per_site.entry(domain.clone()).or_default();
+                    if *n >= cap {
+                        // This site is done: drop its backlog.
+                        if let Some(q) = self.queues.remove(&host) {
+                            self.queued -= q.len();
+                            self.order.retain(|h| h != &host);
+                        }
+                        continue;
+                    }
+                    *n += 1;
+                }
+                // robots.txt Crawl-delay (seconds) can only make it slower.
+                let host_delay = robot.as_ref().and_then(|r| r.delay).map_or(delay, |d| delay.max(Duration::from_secs_f32(d.clamp(0.0, 60.0))));
+                next_ok.insert(host, now + host_delay);
                 self.started += 1;
                 self.in_flight.insert(url.to_string(), depth);
                 let client = client.clone();
@@ -214,58 +298,86 @@ impl Crawl {
                     (depth, u, fetch(&client, url, max).await)
                 });
             }
-            job.update(|s| s.queued = self.frontier.len());
+            let per_minute = rate.rate();
+            job.update(|s| {
+                s.queued = self.queued;
+                s.per_minute = per_minute;
+                s.sites_queued = self.queues.len();
+            });
 
-            if tasks.is_empty() {
-                if self.frontier.is_empty() || self.started >= spec.max_pages {
-                    return Ok(());
-                }
-                // Every queued host is waiting out its delay.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
+            let budget_left = self.started < spec.max_pages;
+            if tasks.is_empty() && (self.queued == 0 || !budget_left) && (sitemap_tasks.is_empty() || !budget_left) && robots_tasks.is_empty() {
+                sitemap_tasks.abort_all();
+                return Ok(());
             }
-            // Wait for one fetch, or briefly so delayed hosts can start.
-            let joined = tokio::select! {
-                r = tasks.join_next() => r,
-                _ = tokio::time::sleep(Duration::from_millis(100)) => None,
-            };
-            let Some(joined) = joined else { continue };
-            let Ok((depth, url, result)) = joined else { continue };
-            self.in_flight.remove(&url);
-            job.update(|s| s.fetched += 1);
-            match result {
-                Ok(Fetched::Page { page, links, follow }) => {
-                    index.upsert(&page)?;
-                    job.update(|s| s.indexed += 1);
-                    since_commit += 1;
-                    if follow && depth < spec.max_depth {
-                        for l in links {
-                            if BINARY.iter().any(|ext| l.path().to_ascii_lowercase().ends_with(ext)) {
+            // Wait for a fetch, a sitemap, a robots.txt, or a short tick so delayed sites can go.
+            tokio::select! {
+                Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                    let Ok((depth, url, result)) = joined else { continue };
+                    self.in_flight.remove(&url);
+                    job.update(|s| s.fetched += 1);
+                    match result {
+                        Ok(Fetched::Page { page, links, follow }) => {
+                            index.upsert(&page)?;
+                            let r = rate.tick(1);
+                            job.update(|s| {
+                                s.indexed += 1;
+                                s.per_minute = r;
+                            });
+                            since_commit += 1;
+                            if follow && depth < spec.max_depth {
+                                for l in links {
+                                    if BINARY.iter().any(|ext| l.path().to_ascii_lowercase().ends_with(ext)) {
+                                        continue;
+                                    }
+                                    if spec.same_domain && !domains.contains(&domain_of(l.as_str())) {
+                                        continue;
+                                    }
+                                    if self.seen.insert(l.to_string()) {
+                                        self.push(l, depth + 1);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Fetched::Skipped(_why)) => job.update(|s| s.skipped += 1),
+                        Err(e) => job.update(|s| {
+                            s.errors += 1;
+                            s.last_error = Some(format!("{url}: {e:#}"));
+                        }),
+                    }
+                }
+                Some(joined) = sitemap_tasks.join_next(), if !sitemap_tasks.is_empty() => {
+                    if let Ok(urls) = joined {
+                        for u in urls {
+                            if spec.same_domain && !domains.contains(&domain_of(u.as_str())) {
                                 continue;
                             }
-                            if spec.same_domain && !domains.contains(&domain_of(l.as_str())) {
-                                continue;
-                            }
-                            if self.seen.insert(l.to_string()) {
-                                self.frontier.push_back((l, depth + 1));
+                            if self.seen.insert(u.to_string()) {
+                                self.push(u, 1);
                             }
                         }
                     }
                 }
-                Ok(Fetched::Skipped(_why)) => job.update(|s| s.skipped += 1),
-                Err(e) => job.update(|s| {
-                    s.errors += 1;
-                    s.last_error = Some(format!("{url}: {e:#}"));
-                }),
+                Some(joined) = robots_tasks.join_next(), if !robots_tasks.is_empty() => {
+                    if let Ok((host, r)) = joined {
+                        robots_pending.remove(&host);
+                        robots.insert(host, r.map(Arc::new));
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
             if since_commit >= 50 {
-                index.commit()?;
+                // Commit off the async threads so fetches keep flowing.
+                let idx = index.clone();
+                tokio::task::spawn_blocking(move || idx.commit()).await??;
                 since_commit = 0;
                 job.save(serde_json::to_value(self.checkpoint()).ok(), false);
                 // Size is measured on disk, so check right after a commit.
                 if let Some(why) = crate::storage_limit(index, storage) {
                     // Unfinished fetches stay in `in_flight`, so a resume retries them.
                     tasks.abort_all();
+                    sitemap_tasks.abort_all();
+                    robots_tasks.abort_all();
                     job.update(|s| {
                         s.state = JobState::StorageFull;
                         s.last_error = Some(why);
@@ -293,7 +405,8 @@ async fn get_bytes(client: &reqwest::Client, url: Url, max: usize) -> Option<Vec
 }
 
 async fn fetch_robots(client: &reqwest::Client, url: &Url, agent: &str) -> Option<texting_robots::Robot> {
-    let body = get_bytes(client, url.join("/robots.txt").ok()?, 512 * 1024).await?; // None: everything allowed
+    let get = get_bytes(client, url.join("/robots.txt").ok()?, 512 * 1024);
+    let body = tokio::time::timeout(Duration::from_secs(15), get).await.ok()??; // None: everything allowed
     texting_robots::Robot::new(agent, &body).ok()
 }
 

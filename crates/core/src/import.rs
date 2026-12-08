@@ -279,7 +279,10 @@ struct Run {
     read_bytes: Vec<Arc<AtomicU64>>,
     imported: AtomicUsize,
     since_commit: AtomicUsize,
+    /// Documents indexed since the last commit (for the rate).
+    since_commit_docs: AtomicUsize,
     stop: std::sync::atomic::AtomicBool,
+    rate: Mutex<crate::jobs::Rate>,
 }
 
 const COMMIT_EVERY: usize = 5000;
@@ -311,6 +314,9 @@ impl Run {
             .collect();
         self.index.commit()?;
         *self.lines_done.lock().unwrap() = pos;
+        let added = self.since_commit_docs.swap(0, Ordering::Relaxed);
+        let r = self.rate.lock().unwrap().tick(added);
+        self.job.update(|s| s.per_minute = r);
         self.job.update(|s| s.progress = self.progress());
         self.job.save(Some(self.checkpoint()), false);
         if let Some(why) = crate::storage_limit(&self.index, &self.storage) {
@@ -371,6 +377,7 @@ impl Run {
                         }
                     }
                     self.index.upsert(&page)?;
+                    self.since_commit_docs.fetch_add(1, Ordering::Relaxed);
                     self.job.update(|s| s.indexed += 1);
                 }
                 None => self.job.update(|s| s.skipped += 1),
@@ -425,7 +432,9 @@ pub fn run(job: Arc<Job>, index: Arc<SearchIndex>, storage: StorageConfig, user_
         read_bytes: (0..n).map(|_| Arc::new(AtomicU64::new(0))).collect(),
         imported: AtomicUsize::new(0),
         since_commit: AtomicUsize::new(0),
+        since_commit_docs: AtomicUsize::new(0),
         stop: Default::default(),
+        rate: Default::default(),
     });
     job.save(Some(run.checkpoint()), true);
     let threads = spec.parallel.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2)).clamp(1, 8).min(n.max(1));

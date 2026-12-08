@@ -142,13 +142,20 @@ endpoints for listing, cancelling and resuming.
 
 ```json
 {"seeds": ["https://docs.rs", "example.com"], "max_depth": 2, "max_pages": 500,
- "same_domain": true, "use_sitemaps": true}
+ "max_pages_per_site": null, "delay_ms": null, "same_domain": true, "use_sitemaps": true}
 ```
 
 Only `seeds` is required (scheme defaults to https); the rest default to the
 `crawl.*` settings. With `use_sitemaps`, the URLs in each seed site's sitemaps
 (from robots.txt `Sitemap:` lines, else `/sitemap.xml`; indexes and `.gz`
-followed) are queued at depth 1. Returns the new job.
+followed) are queued at depth 1. `delay_ms` overrides `crawl.per_host_delay_ms`
+for this crawl; `max_pages_per_site` caps each site (handy with many seeds).
+Returns the new job.
+
+Speed: each site gets one request per `delay_ms` (or its robots.txt
+`Crawl-delay`, if longer), and at most `crawl.concurrency` requests run at
+once overall. So a one-site crawl at 1000 ms does ~60 pages/min whatever the
+hardware, while 150 sites at 1000 ms reach several thousand pages/min.
 
 #### `POST /api/v1/import` → `202`
 
@@ -193,6 +200,10 @@ articles.
 | `skipped` | robots-blocked, non-HTML, too large, `noindex` | redirects, non-articles |
 | `queued` | URLs waiting | dump parts not finished |
 | `progress` | null | share of the download read, 0 to 1 |
+| `per_minute` | pages indexed per minute (last minute) | articles per minute |
+| `sites_queued` | sites with URLs waiting | 0 |
+| `delay_ms` | delay between requests per site | 0 |
+| `max_pages_per_site` | per-site cap or null | null |
 
 `state` is `running`, `done`, `cancelled`, `failed`, `storage_full` (stopped
 by a storage limit; `last_error` says which) or `interrupted` (the daemon
@@ -254,6 +265,12 @@ Send the whole config back with changes. Saved to the config file.
 `restart_required` is true when `server.*` or `storage.writer_memory_mb`
 changed. If `storage.data_dir` changed, the index is moved first (see below)
 and `moved_storage` is true; a failed move returns `400` and saves nothing.
+
+### `POST /api/v1/shutdown`
+
+Stop the daemon gracefully (`{"stopping": true}`): running jobs are saved as
+`interrupted` and resume at the next start. Same as Ctrl-C or SIGTERM, and
+works on Windows too. The UI's Stop button uses it.
 
 ### `POST /api/v1/storage/move`
 

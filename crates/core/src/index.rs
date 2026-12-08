@@ -49,6 +49,9 @@ pub struct IndexStats {
     pub path: PathBuf,
 }
 
+/// Upper bound for `storage.writer_memory_mb`.
+pub const MAX_WRITER_MB: usize = 4096;
+
 #[derive(Clone, Copy)]
 struct Fields {
     url: Field,
@@ -93,7 +96,9 @@ impl SearchIndex {
         let mmap = tantivy::directory::MmapDirectory::open(dir)?;
         let index = Index::open_or_create(mmap, schema).with_context(|| format!("opening index in {}", dir.display()))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::OnCommitWithDelay).try_into()?;
-        let writer = index.writer(writer_memory_mb.max(16) * 1024 * 1024)?;
+        // Crawls and imports commit every few thousand documents, which flushes
+        // the buffer anyway, so more than a few GB is never used: cap it.
+        let writer = index.writer(writer_memory_mb.clamp(16, MAX_WRITER_MB) * 1024 * 1024)?;
         Ok(Self { dir: dir.to_path_buf(), index, reader, writer: Mutex::new(writer), f, max_stored_chars })
     }
 

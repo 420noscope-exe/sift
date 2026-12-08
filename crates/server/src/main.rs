@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! lsearch serve [--bind ADDR] [--port N]   run the HTTP API (default 127.0.0.1:80)
-//! lsearch crawl URL... [--depth N] [--pages N] [--any-domain] [--no-sitemaps]
+//! lsearch crawl URL... [--depth N] [--pages N] [--any-domain] [--no-sitemaps] [--delay MS] [--per-site N]
 //!                                          one-off crawl into the index, then exit
 //! lsearch import SOURCE [--intro] [--max N] [--parallel N]
 //!                                          import a Wikimedia dump (enwiki, simplewiki,
@@ -18,7 +18,7 @@ use lsearch_core::{Engine, ImportMode, ImportSpec, JobSpec, JobState, JobStatus,
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  lsearch serve [--bind ADDR] [--port N]\n  lsearch crawl URL... [--depth N] [--pages N] [--any-domain] [--no-sitemaps]\n  lsearch import SOURCE [--intro] [--max N] [--parallel N]\n  lsearch search QUERY...\n  lsearch config"
+        "usage:\n  lsearch serve [--bind ADDR] [--port N]\n  lsearch crawl URL... [--depth N] [--pages N] [--any-domain] [--no-sitemaps] [--delay MS] [--per-site N]\n  lsearch import SOURCE [--intro] [--max N] [--parallel N]\n  lsearch search QUERY...\n  lsearch config"
     );
     std::process::exit(2);
 }
@@ -100,7 +100,15 @@ async fn serve(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
     });
     let app = lsearch_server::router(engine.clone()).layer(axum::middleware::from_fn(lsearch_server::security_headers));
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown({
+            let e = engine.clone();
+            async move {
+                tokio::select! {
+                    _ = shutdown_signal() => {}
+                    _ = e.stop_requested.notified() => {}
+                }
+            }
+        })
         .await?;
     // Stop jobs so they save resumable checkpoints, then flush the index.
     tracing::info!("shutting down: saving running jobs");
@@ -131,7 +139,7 @@ async fn crawl(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--depth" | "--pages" => i += 2,
+            "--depth" | "--pages" | "--delay" | "--per-site" => i += 2,
             "--any-domain" | "--no-sitemaps" => i += 1,
             s => {
                 seeds.push(s.to_string());
@@ -145,6 +153,8 @@ async fn crawl(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
         max_pages: flag(args, "--pages").map(str::parse).transpose()?,
         same_domain: args.iter().any(|a| a == "--any-domain").then_some(false),
         use_sitemaps: args.iter().any(|a| a == "--no-sitemaps").then_some(false),
+        delay_ms: flag(args, "--delay").map(str::parse).transpose().context("--delay")?,
+        max_pages_per_site: flag(args, "--per-site").map(str::parse).transpose().context("--per-site")?,
     };
     let job = engine.start_crawl(&spec)?;
     wait(&engine, job).await

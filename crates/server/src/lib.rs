@@ -53,6 +53,7 @@ pub fn router(engine: AppState) -> Router {
         .route("/api/v1/schedules/{name}/run", post(run_schedule))
         .route("/api/v1/settings", get(get_settings).put(put_settings))
         .route("/api/v1/storage/move", post(move_storage))
+        .route("/api/v1/shutdown", post(shutdown))
         .route_layer(middleware::from_fn_with_state(engine.clone(), admin_guard));
     Router::new()
         .route("/", get(home))
@@ -313,6 +314,13 @@ async fn run_schedule(State(engine): State<AppState>, Path(name): Path<String>) 
     let s = engine.config().schedules.into_iter().find(|x| x.name == name).ok_or(ApiError(StatusCode::NOT_FOUND, format!("no schedule {name:?}")))?;
     let status = engine.start_crawl(&s.spec()).map_err(|e| bad(format!("{e:#}")))?;
     Ok((StatusCode::ACCEPTED, Json(json!(status))))
+}
+
+/// Stop the daemon gracefully: running jobs are saved as interrupted and
+/// resume at the next start. Works the same on Linux and Windows.
+async fn shutdown(State(engine): State<AppState>) -> Json<Value> {
+    engine.stop_requested.notify_one();
+    Json(json!({ "stopping": true }))
 }
 
 async fn clear_jobs(State(engine): State<AppState>) -> Json<Value> {

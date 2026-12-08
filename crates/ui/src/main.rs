@@ -84,6 +84,7 @@ enum Message {
     Done(Result<String, String>),
     StartServer,
     StopServer,
+    Stopped(bool),
     // Index
     DomainFilter(String),
     DeleteDomain(String),
@@ -96,6 +97,8 @@ enum Message {
     Seeds(String),
     CrawlDepth(String),
     CrawlPages(String),
+    CrawlDelay(String),
+    CrawlPerSite(String),
     CrawlSameDomain(bool),
     CrawlSitemaps(bool),
     ImportSource(String),
@@ -149,6 +152,8 @@ struct App {
     seeds: String,
     crawl_depth: String,
     crawl_pages: String,
+    crawl_delay: String,
+    crawl_per_site: String,
     crawl_same_domain: bool,
     crawl_sitemaps: bool,
     import_source: String,
@@ -258,6 +263,8 @@ impl App {
             base: base_url(&cfg),
             crawl_depth: cfg.crawl.default_max_depth.to_string(),
             crawl_pages: cfg.crawl.default_max_pages.to_string(),
+            crawl_delay: cfg.crawl.per_host_delay_ms.to_string(),
+            crawl_per_site: String::new(),
             crawl_same_domain: cfg.crawl.default_same_domain,
             crawl_sitemaps: cfg.crawl.use_sitemaps,
             import_source: String::new(),
@@ -493,14 +500,38 @@ impl App {
                 }
             }
             Message::StopServer => {
+                // Graceful: running jobs are checkpointed and resume at the next start.
+                self.busy = true;
+                self.status = "Stopping server (saving running jobs)…".into();
+                let (c, base) = (self.client.clone(), self.base.clone());
+                return Task::perform(
+                    async move {
+                        let asked = call(c.clone(), reqwest::Method::POST, format!("{base}/api/v1/shutdown"), None).await.is_ok();
+                        for _ in 0..60 {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            if c.get(format!("{base}/health")).timeout(Duration::from_secs(1)).send().await.is_err() {
+                                return true;
+                            }
+                        }
+                        !asked
+                    },
+                    Message::Stopped,
+                );
+            }
+            Message::Stopped(down) => {
+                self.busy = false;
                 if let Some(mut ch) = self.child.take() {
-                    let _ = ch.kill();
+                    if !down || ch.try_wait().ok().flatten().is_none() {
+                        // Give it a moment to exit after closing the listener, then force it.
+                        std::thread::sleep(Duration::from_millis(300));
+                        if ch.try_wait().ok().flatten().is_none() && !down {
+                            let _ = ch.kill();
+                        }
+                    }
                     let _ = ch.wait();
-                    self.server_up = false;
-                    self.status = "Server stopped.".into();
-                } else {
-                    self.status = "The server was not started from this window; stop it where it runs.".into();
                 }
+                self.server_up = false;
+                self.status = if down { "Server stopped. Running jobs will resume when it starts again.".into() } else { "The server did not stop in time and was killed.".into() };
             }
             Message::DomainFilter(s) => self.domain_filter = s,
             Message::DeleteDomain(d) => {
@@ -522,6 +553,8 @@ impl App {
             Message::Seeds(s) => self.seeds = s,
             Message::CrawlDepth(s) => self.crawl_depth = s,
             Message::CrawlPages(s) => self.crawl_pages = s,
+            Message::CrawlDelay(s) => self.crawl_delay = s,
+            Message::CrawlPerSite(s) => self.crawl_per_site = s,
             Message::CrawlSameDomain(b) => self.crawl_same_domain = b,
             Message::CrawlSitemaps(b) => self.crawl_sitemaps = b,
             Message::ImportSource(s) => self.import_source = s,
@@ -568,6 +601,8 @@ impl App {
                     "max_pages": self.crawl_pages.trim().parse::<usize>().ok(),
                     "same_domain": self.crawl_same_domain,
                     "use_sitemaps": self.crawl_sitemaps,
+                    "delay_ms": self.crawl_delay.trim().parse::<u64>().ok(),
+                    "max_pages_per_site": self.crawl_per_site.trim().parse::<usize>().ok(),
                 });
                 return self.admin(Method::POST, "/api/v1/crawl", Some(body), "Crawl started.");
             }
@@ -655,7 +690,7 @@ impl App {
         let server = if self.server_up {
             row![
                 text(format!("● Server up at {}", self.base)).style(text::success),
-                button(text("Stop")).style(button::danger).on_press_maybe(self.child.is_some().then_some(Message::StopServer)),
+                button(text("Stop")).style(button::danger).on_press_maybe((!self.busy).then_some(Message::StopServer)),
             ]
         } else {
             row![text("○ Server stopped").style(text::danger), button(text("Start server")).style(button::success).on_press(Message::StartServer)]
@@ -743,12 +778,20 @@ impl App {
                 text_input("2", &self.crawl_depth).on_input(Message::CrawlDepth).width(60),
                 text("Max pages"),
                 text_input("500", &self.crawl_pages).on_input(Message::CrawlPages).width(90),
+                text("Per site"),
+                text_input("no cap", &self.crawl_per_site).on_input(Message::CrawlPerSite).width(80),
+                text("Delay per site (ms)"),
+                text_input("1000", &self.crawl_delay).on_input(Message::CrawlDelay).width(70),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+            row![
                 checkbox(self.crawl_same_domain).label("Stay on seed domains").on_toggle(Message::CrawlSameDomain),
                 checkbox(self.crawl_sitemaps).label("Use sitemaps").on_toggle(Message::CrawlSitemaps),
                 space().width(Length::Fill),
                 button(text("Start crawl")).style(button::success).on_press_maybe(can.then_some(Message::StartCrawl)),
             ]
-            .spacing(10)
+            .spacing(16)
             .align_y(iced::Alignment::Center),
         ]
         .spacing(8);
@@ -784,12 +827,38 @@ impl App {
             };
             let counts = match j.kind {
                 JobKind::Crawl => format!(
-                    "indexed {} · fetched {} · skipped {} · errors {} · queued {} · depth {} · max {}",
-                    j.indexed, j.fetched, j.skipped, j.errors, j.queued, j.max_depth, j.max_pages
+                    "indexed {} · fetched {} · skipped {} · errors {} · queued {} · depth {} · max {}{}",
+                    j.indexed,
+                    j.fetched,
+                    j.skipped,
+                    j.errors,
+                    j.queued,
+                    j.max_depth,
+                    j.max_pages,
+                    j.max_pages_per_site.map(|n| format!(" ({n} per site)")).unwrap_or_default()
                 ),
                 JobKind::Import => format!("indexed {} · read {} · skipped {} · errors {} · parts left {}", j.indexed, j.fetched, j.skipped, j.errors, j.queued),
             };
-            let mut info = column![row![text(format!("#{} {kind} {}", j.id, j.seeds.join(" "))).width(Length::Fill), state].spacing(10), text(counts).size(13)].spacing(2);
+            let seeds = if j.seeds.len() > 3 { format!("{} and {} more sites", j.seeds[..3].join(" "), j.seeds.len() - 3) } else { j.seeds.join(" ") };
+            let mut info = column![row![text(format!("#{} {kind} {seeds}", j.id)).width(Length::Fill), state].spacing(10), text(counts).size(13)].spacing(2);
+            if j.state == JobState::Running {
+                let speed = match j.kind {
+                    JobKind::Crawl => {
+                        let mut s = format!("{:.0} pages/min · {} site(s) queued · {} ms between requests per site", j.per_minute, j.sites_queued, j.delay_ms);
+                        // Each site gets one request per delay, so few sites means the delay sets the pace.
+                        let conc = self.cfg.crawl.concurrency;
+                        if j.sites_queued > 0 && j.sites_queued < conc && j.delay_ms > 0 {
+                            let cap = j.sites_queued as f64 * 60_000.0 / j.delay_ms as f64;
+                            s += &format!(" → at most ~{cap:.0} pages/min; lower the delay or add sites to go faster");
+                        } else if j.sites_queued >= conc {
+                            s += &format!(" → {conc} parallel fetches is the limit; raise it in Settings to go faster");
+                        }
+                        s
+                    }
+                    JobKind::Import => format!("{:.0} articles/min", j.per_minute),
+                };
+                info = info.push(text(speed).size(12));
+            }
             if let Some(p) = j.progress {
                 info = info.push(row![progress_bar(0.0..=1.0, p as f32).length(Length::Fill).girth(8), text(format!("{:.1}%", p * 100.0)).size(12)].spacing(8).align_y(iced::Alignment::Center));
             }
@@ -960,7 +1029,7 @@ impl App {
             field("Maximum index size (GB, 0 = no limit)", &f.max_index_gb, Field::MaxIndexGb),
             field("Keep free on the drive (GB, 0 = off)", &f.min_free_gb, Field::MinFreeGb),
             text("Crawls stop and new documents are refused when either limit is hit.").size(13),
-            field("Indexing memory (MB)", &f.writer_mb, Field::WriterMb),
+            field("Indexing memory (MB, 128-1024 is plenty)", &f.writer_mb, Field::WriterMb),
             field("Stored text per page (chars)", &f.max_chars, Field::MaxChars),
             text("Server").size(18),
             field("Bind address", &f.bind, Field::Bind),
@@ -969,7 +1038,7 @@ impl App {
             checkbox(f.remote_admin).label("Allow admin API from other machines").on_toggle(Message::RemoteAdmin),
             text("Crawler").size(18),
             field("User agent", &f.user_agent, Field::UserAgent),
-            field("Delay per host (ms)", &f.delay_ms, Field::DelayMs),
+            field("Delay per site (ms): sets crawl speed", &f.delay_ms, Field::DelayMs),
             field("Parallel fetches", &f.concurrency, Field::Concurrency),
             field("Request timeout (s)", &f.timeout, Field::Timeout),
             field("Default depth", &f.depth, Field::Depth),

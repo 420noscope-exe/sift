@@ -43,7 +43,7 @@ fn yes() -> bool {
 
 impl Schedule {
     pub fn spec(&self) -> crate::JobSpec {
-        crate::JobSpec { seeds: self.seeds.clone(), max_depth: self.max_depth, max_pages: self.max_pages, same_domain: self.same_domain, use_sitemaps: None }
+        crate::JobSpec { seeds: self.seeds.clone(), max_depth: self.max_depth, max_pages: self.max_pages, same_domain: self.same_domain, ..Default::default() }
     }
 }
 
@@ -120,7 +120,7 @@ impl Default for CrawlConfig {
         Self {
             user_agent: format!("local-search/{} (+personal crawler)", env!("CARGO_PKG_VERSION")),
             per_host_delay_ms: 1000,
-            concurrency: 8,
+            concurrency: 32,
             request_timeout_secs: 20,
             max_page_bytes: 5 * 1024 * 1024,
             respect_robots: true,
