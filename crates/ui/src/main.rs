@@ -98,7 +98,7 @@ enum Message {
     CrawlDepth(String),
     CrawlPages(String),
     CrawlDelay(String),
-    CrawlPerSite(String),
+    CrawlTotal(String),
     CrawlSameDomain(bool),
     CrawlSitemaps(bool),
     ImportSource(String),
@@ -153,7 +153,7 @@ struct App {
     crawl_depth: String,
     crawl_pages: String,
     crawl_delay: String,
-    crawl_per_site: String,
+    crawl_total: String,
     crawl_same_domain: bool,
     crawl_sitemaps: bool,
     import_source: String,
@@ -264,7 +264,7 @@ impl App {
             crawl_depth: cfg.crawl.default_max_depth.to_string(),
             crawl_pages: cfg.crawl.default_max_pages.to_string(),
             crawl_delay: cfg.crawl.per_host_delay_ms.to_string(),
-            crawl_per_site: String::new(),
+            crawl_total: String::new(),
             crawl_same_domain: cfg.crawl.default_same_domain,
             crawl_sitemaps: cfg.crawl.use_sitemaps,
             import_source: String::new(),
@@ -577,7 +577,7 @@ impl App {
             Message::CrawlDepth(s) => self.crawl_depth = s,
             Message::CrawlPages(s) => self.crawl_pages = s,
             Message::CrawlDelay(s) => self.crawl_delay = s,
-            Message::CrawlPerSite(s) => self.crawl_per_site = s,
+            Message::CrawlTotal(s) => self.crawl_total = s,
             Message::CrawlSameDomain(b) => self.crawl_same_domain = b,
             Message::CrawlSitemaps(b) => self.crawl_sitemaps = b,
             Message::ImportSource(s) => self.import_source = s,
@@ -621,11 +621,11 @@ impl App {
                 let body = json!({
                     "seeds": seeds,
                     "max_depth": self.crawl_depth.trim().parse::<u32>().ok(),
-                    "max_pages": self.crawl_pages.trim().parse::<usize>().ok(),
+                    "max_pages_per_site": self.crawl_pages.trim().parse::<usize>().ok(),
                     "same_domain": self.crawl_same_domain,
                     "use_sitemaps": self.crawl_sitemaps,
                     "delay_ms": self.crawl_delay.trim().parse::<u64>().ok(),
-                    "max_pages_per_site": self.crawl_per_site.trim().parse::<usize>().ok(),
+                    "max_pages": Some(self.crawl_total.trim().parse::<usize>().unwrap_or(0)),
                 });
                 return self.admin(Method::POST, "/api/v1/crawl", Some(body), "Crawl started.");
             }
@@ -799,10 +799,10 @@ impl App {
             row![
                 text("Depth"),
                 text_input("2", &self.crawl_depth).on_input(Message::CrawlDepth).width(60),
-                text("Max pages"),
-                text_input("500", &self.crawl_pages).on_input(Message::CrawlPages).width(90),
-                text("Per site"),
-                text_input("no cap", &self.crawl_per_site).on_input(Message::CrawlPerSite).width(80),
+                text("Pages per site"),
+                text_input("500", &self.crawl_pages).on_input(Message::CrawlPages).width(80),
+                text("Total cap"),
+                text_input("none", &self.crawl_total).on_input(Message::CrawlTotal).width(80),
                 text("Delay per site (ms)"),
                 text_input("1000", &self.crawl_delay).on_input(Message::CrawlDelay).width(70),
             ]
@@ -850,15 +850,15 @@ impl App {
             };
             let counts = match j.kind {
                 JobKind::Crawl => format!(
-                    "indexed {} · fetched {} · skipped {} · errors {} · queued {} · depth {} · max {}{}",
+                    "indexed {} · fetched {} · skipped {} · errors {} · queued {} · depth {} · {} per site · total cap {}",
                     j.indexed,
                     j.fetched,
                     j.skipped,
                     j.errors,
                     j.queued,
                     j.max_depth,
-                    j.max_pages,
-                    j.max_pages_per_site.map(|n| format!(" ({n} per site)")).unwrap_or_default()
+                    j.max_pages_per_site.map(|n| n.to_string()).unwrap_or_else(|| "no cap".into()),
+                    if j.max_pages == 0 { "none".to_string() } else { j.max_pages.to_string() },
                 ),
                 JobKind::Import => format!("indexed {} · read {} · skipped {} · errors {} · parts left {}", j.indexed, j.fetched, j.skipped, j.errors, j.queued),
             };
@@ -889,6 +889,9 @@ impl App {
                 if let Some(u) = &j.last_url {
                     info = info.push(text(u.clone()).size(12));
                 }
+            }
+            if let Some(n) = &j.note {
+                info = info.push(text(format!("Ended by a limit: {n}.")).size(12).style(text::warning));
             }
             if let Some(e) = &j.last_error {
                 info = info.push(text(e.clone()).size(12).style(text::danger));
@@ -932,7 +935,7 @@ impl App {
                 text("hours"),
                 text("Depth"),
                 text_input("2", &self.sched_depth).on_input(Message::SchedDepth).width(60),
-                text("Max pages"),
+                text("Pages per site"),
                 text_input("500", &self.sched_pages).on_input(Message::SchedPages).width(90),
                 space().width(Length::Fill),
                 button(text("Save schedule")).style(button::success).on_press_maybe(
@@ -963,7 +966,7 @@ impl App {
             let info = column![
                 text(format!("{name}: {}", seeds.join(" "))),
                 text(format!(
-                    "every {} h · depth {} · max {} pages · last run {} · next {next}",
+                    "every {} h · depth {} · {} pages per site · last run {} · next {next}",
                     s["every_hours"],
                     s["max_depth"].as_u64().map(|d| d.to_string()).unwrap_or_else(|| "default".into()),
                     s["max_pages"].as_u64().map(|d| d.to_string()).unwrap_or_else(|| "default".into()),
@@ -1073,7 +1076,7 @@ impl App {
             field("Parallel fetches", &f.concurrency, Field::Concurrency),
             field("Request timeout (s)", &f.timeout, Field::Timeout),
             field("Default depth", &f.depth, Field::Depth),
-            field("Default max pages", &f.pages, Field::Pages),
+            field("Default pages per site", &f.pages, Field::Pages),
             checkbox(f.respect_robots).label("Respect robots.txt").on_toggle(Message::Robots),
             checkbox(f.same_domain).label("New crawls stay on seed domains").on_toggle(Message::SameDomain),
             checkbox(f.sitemaps).label("New crawls use the sites' sitemaps").on_toggle(Message::Sitemaps),

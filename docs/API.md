@@ -141,15 +141,18 @@ endpoints for listing, cancelling and resuming.
 #### `POST /api/v1/crawl` → `202`
 
 ```json
-{"seeds": ["https://docs.rs", "example.com"], "max_depth": 2, "max_pages": 500,
- "max_pages_per_site": null, "delay_ms": null, "same_domain": true, "use_sitemaps": true}
+{"seeds": ["https://docs.rs", "example.com"], "max_depth": 2, "max_pages_per_site": 500,
+ "max_pages": 0, "delay_ms": null, "same_domain": true, "use_sitemaps": true}
 ```
 
 Only `seeds` is required (scheme defaults to https); the rest default to the
 `crawl.*` settings. With `use_sitemaps`, the URLs in each seed site's sitemaps
 (from robots.txt `Sitemap:` lines, else `/sitemap.xml`; indexes and `.gz`
 followed) are queued at depth 1. `delay_ms` overrides `crawl.per_host_delay_ms`
-for this crawl; `max_pages_per_site` caps each site (handy with many seeds).
+for this crawl. `max_pages_per_site` is each site's page budget (default
+`crawl.default_max_pages`, 500; 0 = no per-site cap). `max_pages` is an
+optional cap for the whole crawl across all sites (default
+`crawl.default_max_total`, 0 = none). A crawl needs at least one of them.
 Returns the new job.
 
 Speed: each site gets one request per `delay_ms` (or its robots.txt
@@ -185,7 +188,7 @@ articles.
 #### A job
 
 ```json
-{"id": 1, "kind": "crawl", "seeds": ["https://docs.rs/"], "max_depth": 2, "max_pages": 500, "same_domain": true,
+{"id": 1, "kind": "crawl", "seeds": ["https://docs.rs/"], "max_depth": 2, "max_pages": 0, "max_pages_per_site": 500, "same_domain": true,
  "state": "running", "fetched": 120, "indexed": 113, "skipped": 4, "errors": 3, "queued": 860,
  "progress": null, "resumable": true,
  "last_url": "https://…", "last_error": "https://…: HTTP 404 Not Found",
@@ -203,7 +206,9 @@ articles.
 | `per_minute` | pages indexed per minute (last minute) | articles per minute |
 | `sites_queued` | sites with URLs waiting | 0 |
 | `delay_ms` | delay between requests per site | 0 |
-| `max_pages_per_site` | per-site cap or null | null |
+| `max_pages_per_site` | per-site budget or null | null |
+| `max_pages` | total cap (0 = none) | max articles (0 = all) |
+| `note` | which page cap ended a finished crawl, e.g. "3 site(s) reached the 500-page per-site cap" | null |
 
 `state` is `running`, `done`, `cancelled`, `failed`, `storage_full` (stopped
 by a storage limit; `last_error` says which) or `interrupted` (the daemon
@@ -242,7 +247,7 @@ due, unless the same crawl is still running.
 #### `POST /api/v1/schedules`
 
 Add a schedule, or replace the one with the same `name` (body: the
-`schedule` object above; `name`, `seeds`, `every_hours` > 0 required). Returns the list.
+`schedule` object above; its `max_pages` is pages per site; `name`, `seeds`, `every_hours` > 0 required). Returns the list.
 
 #### `DELETE /api/v1/schedules/{name}` · `POST /api/v1/schedules/{name}/run`
 

@@ -28,6 +28,7 @@ pub struct Schedule {
     pub seeds: Vec<String>,
     #[serde(default)]
     pub max_depth: Option<u32>,
+    /// Pages per site (default `crawl.default_max_pages`).
     #[serde(default)]
     pub max_pages: Option<usize>,
     #[serde(default)]
@@ -43,7 +44,13 @@ fn yes() -> bool {
 
 impl Schedule {
     pub fn spec(&self) -> crate::JobSpec {
-        crate::JobSpec { seeds: self.seeds.clone(), max_depth: self.max_depth, max_pages: self.max_pages, same_domain: self.same_domain, ..Default::default() }
+        crate::JobSpec {
+            seeds: self.seeds.clone(),
+            max_depth: self.max_depth,
+            max_pages_per_site: self.max_pages,
+            same_domain: self.same_domain,
+            ..Default::default()
+        }
     }
 }
 
@@ -78,7 +85,10 @@ pub struct CrawlConfig {
     pub respect_robots: bool,
     /// Defaults for new crawl jobs.
     pub default_max_depth: u32,
+    /// Default pages per site for a new crawl (0 = no per-site cap).
     pub default_max_pages: usize,
+    /// Default cap on pages for a whole crawl, across all its sites (0 = none).
+    pub default_max_total: usize,
     pub default_same_domain: bool,
     /// Queue the URLs in seed sites' sitemaps (robots.txt `Sitemap:` or /sitemap.xml).
     pub use_sitemaps: bool,
@@ -126,6 +136,7 @@ impl Default for CrawlConfig {
             respect_robots: true,
             default_max_depth: 2,
             default_max_pages: 500,
+            default_max_total: 0,
             default_same_domain: true,
             use_sitemaps: true,
             resume_on_start: true,

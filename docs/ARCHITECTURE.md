@@ -37,7 +37,7 @@ index itself; it can also start the daemon as a child process.
 ## Data flow
 
 1. **Crawl job** (`POST /api/v1/crawl` or the Crawl tab): seed URLs, max
-   depth, max pages, stay-on-seed-domains.
+   depth, pages per site, optional total cap, stay-on-seed-domains.
 2. The crawler keeps one queue per site; sites take turns, so a crawl of many
    sites fetches from all of them at once. Each site's `robots.txt` (when
    `respect_robots`) and sitemaps are fetched in the background, so fetching
@@ -91,7 +91,7 @@ import part the lines already indexed. Checkpoints are written after commits
 
 With `use_sitemaps` (default on), a crawl first reads each seed site's
 sitemaps (robots.txt `Sitemap:` lines, else `/sitemap.xml`; sitemap indexes
-and gzipped sitemaps followed, up to 20 files and 2 x `max_pages` URLs) and
+and gzipped sitemaps followed, up to 20 files and 2 x the per-site budget in URLs) and
 queues those URLs at depth 1. This finds pages that no link reaches.
 
 ## Schedules
@@ -182,7 +182,8 @@ request_timeout_secs = 20
 max_page_bytes = 5242880
 respect_robots = true
 default_max_depth = 2
-default_max_pages = 500
+default_max_pages = 500   # pages per site
+default_max_total = 0     # cap for a whole crawl; 0 = none
 default_same_domain = true
 
 [storage]

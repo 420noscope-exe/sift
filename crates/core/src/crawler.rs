@@ -26,6 +26,8 @@ pub struct JobSpec {
     pub seeds: Vec<String>,
     #[serde(default)]
     pub max_depth: Option<u32>,
+    /// Cap on pages for the whole crawl, across all sites
+    /// (default `crawl.default_max_total`; 0 = none).
     #[serde(default)]
     pub max_pages: Option<usize>,
     /// Only follow links whose domain matches one of the seeds.
@@ -39,8 +41,7 @@ pub struct JobSpec {
     /// longer wins when robots.txt is respected.
     #[serde(default)]
     pub delay_ms: Option<u64>,
-    /// Stop taking pages from a site after this many (default: no per-site cap,
-    /// only `max_pages` for the whole crawl). Useful with many seeds.
+    /// Pages to take from each site (default `crawl.default_max_pages`; 0 = no cap).
     #[serde(default)]
     pub max_pages_per_site: Option<usize>,
 }
@@ -61,10 +62,13 @@ pub fn new_status(id: u64, spec: &JobSpec, cfg: &CrawlConfig) -> Result<JobStatu
     }
     let mut s = JobStatus::new(id, JobKind::Crawl, seeds);
     s.max_depth = spec.max_depth.unwrap_or(cfg.default_max_depth);
-    s.max_pages = spec.max_pages.unwrap_or(cfg.default_max_pages).max(1);
+    s.max_pages = spec.max_pages.unwrap_or(cfg.default_max_total);
     s.same_domain = spec.same_domain.unwrap_or(cfg.default_same_domain);
     s.delay_ms = spec.delay_ms.unwrap_or(cfg.per_host_delay_ms);
-    s.max_pages_per_site = spec.max_pages_per_site;
+    s.max_pages_per_site = Some(spec.max_pages_per_site.unwrap_or(cfg.default_max_pages)).filter(|n| *n > 0);
+    if s.max_pages == 0 && s.max_pages_per_site.is_none() {
+        bail!("set pages per site or a total cap: a crawl with neither would never end");
+    }
     Ok(s)
 }
 
@@ -116,12 +120,28 @@ pub(crate) fn finish(job: &Job, result: Result<()>, commit: Result<()>, checkpoi
 pub async fn run(job: Arc<Job>, index: Arc<SearchIndex>, cfg: CrawlConfig, storage: StorageConfig, resume: bool) {
     let spec: JobSpec = serde_json::from_value(job.spec.clone()).unwrap_or_default();
     let use_sitemaps = spec.use_sitemaps.unwrap_or(cfg.use_sitemaps);
-    let mut state = Crawl { per_site_cap: spec.max_pages_per_site, ..Default::default() };
+    let mut state = Crawl { per_site_cap: job.snapshot().max_pages_per_site, ..Default::default() };
     let result = state.crawl(&job, &index, &cfg, &storage, resume, use_sitemaps).await;
     let idx = index.clone();
     let commit = tokio::task::spawn_blocking(move || idx.commit()).await.unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
     let cp = serde_json::to_value(state.checkpoint()).ok();
-    job.update(|s| s.queued = state.queued + state.in_flight.len());
+    job.update(|s| {
+        s.queued = state.queued + state.in_flight.len();
+        // Say which limit ended the crawl, so "done" is never a mystery.
+        let mut notes = Vec::new();
+        if s.max_pages > 0 && state.started >= s.max_pages && state.queued > 0 {
+            notes.push(format!("stopped at the total cap of {} pages with {} URLs not crawled", s.max_pages, state.queued));
+        }
+        if !state.capped_sites.is_empty() {
+            notes.push(format!(
+                "{} site(s) reached the {}-page per-site cap ({} URLs skipped)",
+                state.capped_sites.len(),
+                state.per_site_cap.unwrap_or(0),
+                state.left_at_cap
+            ));
+        }
+        s.note = (!notes.is_empty()).then(|| notes.join("; "));
+    });
     finish(&job, result, commit, cp);
 }
 
@@ -141,6 +161,9 @@ struct Crawl {
     /// Pages started per domain, for `max_pages_per_site`.
     per_site: HashMap<String, usize>,
     per_site_cap: Option<usize>,
+    /// Sites that reached the per-site cap, and the URLs dropped because of it.
+    capped_sites: HashSet<String>,
+    left_at_cap: usize,
 }
 
 impl Crawl {
@@ -172,6 +195,8 @@ impl Crawl {
             .redirect(reqwest::redirect::Policy::limited(5))
             .build()?;
         let domains: HashSet<String> = spec.seeds.iter().map(|s| domain_of(s)).collect();
+        // 0 = no total cap (only the per-site cap).
+        let total_cap = if spec.max_pages == 0 { usize::MAX } else { spec.max_pages };
         let restored = if resume { job.checkpoint().and_then(|v| serde_json::from_value::<Checkpoint>(v).ok()) } else { None };
         let fresh = restored.is_none();
         if let Some(cp) = restored {
@@ -197,7 +222,7 @@ impl Crawl {
         let mut sitemap_tasks: JoinSet<Vec<Url>> = JoinSet::new();
         if fresh && use_sitemaps && spec.max_depth > 0 {
             let limit = Arc::new(tokio::sync::Semaphore::new(16));
-            let per_seed = self.per_site_cap.unwrap_or(spec.max_pages).min(spec.max_pages).saturating_mul(2).clamp(10, 100_000);
+            let per_seed = self.per_site_cap.unwrap_or(total_cap).min(total_cap).saturating_mul(2).clamp(10, 100_000);
             for seed in &spec.seeds {
                 let Ok(seed) = Url::parse(seed) else { continue };
                 let (client, limit) = (client.clone(), limit.clone());
@@ -233,7 +258,7 @@ impl Crawl {
             // Give each site with a URL waiting a turn, up to the concurrency limit.
             let now = Instant::now();
             for _ in 0..self.order.len() {
-                if tasks.len() >= concurrency || self.started >= spec.max_pages {
+                if tasks.len() >= concurrency || self.started >= total_cap {
                     break;
                 }
                 let Some(host) = self.order.pop_front() else { break };
@@ -279,8 +304,12 @@ impl Crawl {
                         // This site is done: drop its backlog.
                         if let Some(q) = self.queues.remove(&host) {
                             self.queued -= q.len();
+                            self.left_at_cap += q.len() + 1;
                             self.order.retain(|h| h != &host);
+                        } else {
+                            self.left_at_cap += 1;
                         }
+                        self.capped_sites.insert(domain);
                         continue;
                     }
                     *n += 1;
@@ -305,7 +334,7 @@ impl Crawl {
                 s.sites_queued = self.queues.len();
             });
 
-            let budget_left = self.started < spec.max_pages;
+            let budget_left = self.started < total_cap;
             if tasks.is_empty() && (self.queued == 0 || !budget_left) && (sitemap_tasks.is_empty() || !budget_left) && robots_tasks.is_empty() {
                 sitemap_tasks.abort_all();
                 return Ok(());

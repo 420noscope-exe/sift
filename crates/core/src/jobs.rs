@@ -46,6 +46,7 @@ pub struct JobStatus {
     /// Crawl: seed URLs. Import: the source as given.
     pub seeds: Vec<String>,
     pub max_depth: u32,
+    /// Crawl: cap on pages for the whole crawl (0 = none). Import: max articles (0 = all).
     pub max_pages: usize,
     /// Crawl: cap per site, if any.
     #[serde(default)]
@@ -80,6 +81,9 @@ pub struct JobStatus {
     /// Crawl: delay between requests to the same site, in ms.
     #[serde(default)]
     pub delay_ms: u64,
+    /// Why a finished crawl stopped where it did (a page cap), if a cap ended it.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl JobStatus {
@@ -107,6 +111,7 @@ impl JobStatus {
             per_minute: 0.0,
             sites_queued: 0,
             delay_ms: 0,
+            note: None,
         }
     }
 }

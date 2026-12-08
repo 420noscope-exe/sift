@@ -34,7 +34,7 @@ target/release/lsearch-ui               # manage it (or press "Start server" in 
 Crawl, import and search from the shell:
 
 ```bash
-lsearch crawl https://docs.rs/tantivy --depth 1 --pages 50
+lsearch crawl https://docs.rs/tantivy --depth 1 --pages 50   # --pages is per site; --total caps the whole crawl
 lsearch import simplewiki          # ~290k articles, ~0.5 GB index, ~2 min
 lsearch import enwiki --intro      # all of English Wikipedia, first sections only
 curl 'http://127.0.0.1/search?q=tantivy+query&format=json'

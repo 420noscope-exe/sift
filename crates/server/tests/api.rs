@@ -173,3 +173,63 @@ async fn crawl_stops_at_size_limit() {
     assert_eq!(engine.run_due_schedules(), ["site"]);
     assert!(engine.run_due_schedules().is_empty());
 }
+
+/// Many sites in one crawl: each gets its own page budget (the per-site cap),
+/// not a share of one total, and the job says which cap ended it.
+#[tokio::test]
+async fn multi_site_crawl_gives_each_site_its_budget() {
+    use axum::extract::Path;
+    use axum::response::Html;
+    let site = axum::Router::new().route(
+        "/p/{n}",
+        axum::routing::get(|Path(n): Path<u32>| async move {
+            Html(format!("<title>P{n}</title><p>text {n}</p><a href=\"/p/{}\">a</a><a href=\"/p/{}\">b</a>", n * 2 + 1, n * 2 + 2))
+        }),
+    );
+    // 0.0.0.0 so 127.0.0.2, .3, … reach it as different sites.
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    let mut cfg = lsearch_core::Config::default();
+    cfg.storage.data_dir = Some(tmp.path().join("data"));
+    cfg.storage.min_free_gb = 0.0;
+    cfg.crawl.per_host_delay_ms = 0;
+    cfg.crawl.respect_robots = false;
+    cfg.crawl.use_sitemaps = false;
+    cfg.crawl.default_max_pages = 12; // per site
+    cfg.save(&cfg_path).unwrap();
+    let engine = lsearch_core::Engine::open(cfg_path).unwrap();
+    let seeds: Vec<String> = (2..12).map(|i| format!("http://127.0.0.{i}:{port}/p/0")).collect();
+    let job = engine.start_crawl(&lsearch_core::JobSpec { seeds, max_depth: Some(10), ..Default::default() }).unwrap();
+    assert_eq!(job.max_pages, 0, "no total cap by default");
+    assert_eq!(job.max_pages_per_site, Some(12));
+    let s = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let s = engine.job(job.id).unwrap();
+        if s.state != lsearch_core::JobState::Running {
+            break s;
+        }
+    };
+    assert_eq!(s.state, lsearch_core::JobState::Done, "{s:?}");
+    assert_eq!(s.indexed, 120, "10 sites x 12 pages: {s:?}");
+    let domains = engine.index().unwrap().domains().unwrap();
+    assert_eq!(domains.len(), 10);
+    assert!(domains.values().all(|n| *n == 12), "{domains:?}");
+    assert!(s.note.unwrap().contains("10 site(s) reached the 12-page per-site cap"));
+
+    // A total cap still applies when given, and the note says so.
+    let seeds: Vec<String> = (20..25).map(|i| format!("http://127.0.0.{i}:{port}/p/0")).collect();
+    let job = engine.start_crawl(&lsearch_core::JobSpec { seeds, max_depth: Some(10), max_pages: Some(20), ..Default::default() }).unwrap();
+    let s = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let s = engine.job(job.id).unwrap();
+        if s.state != lsearch_core::JobState::Running {
+            break s;
+        }
+    };
+    assert_eq!(s.indexed, 20, "{s:?}");
+    assert!(s.note.unwrap().contains("total cap of 20"));
+}
