@@ -536,7 +536,30 @@ impl App {
             Message::DomainFilter(s) => self.domain_filter = s,
             Message::DeleteDomain(d) => {
                 let path = format!("/api/v1/documents?domain={}", urlencode(&d));
-                return self.admin(Method::DELETE, &path, None, "Domain deleted.");
+                // A running crawl of the same site would add its pages straight back.
+                let crawling = self.jobs.iter().any(|j| {
+                    j.state == JobState::Running
+                        && j.kind == JobKind::Crawl
+                        && j.seeds.iter().any(|s| lsearch_core::index::domain_of(s) == d)
+                });
+                if !self.server_up {
+                    self.status = "Start the server first.".into();
+                    return Task::none();
+                }
+                self.busy = true;
+                let (c, url) = (self.client.clone(), format!("{}{path}", self.base));
+                return Task::perform(
+                    async move {
+                        let v = call(c, reqwest::Method::DELETE, url, None).await?;
+                        let n = v["deleted"].as_u64().unwrap_or(0);
+                        let mut msg = format!("Deleted {n} pages from {d}.");
+                        if crawling {
+                            msg += " A running crawl of this site will add pages back; cancel it on the Crawl tab.";
+                        }
+                        Ok(msg)
+                    },
+                    Message::Done,
+                );
             }
             Message::DeleteUrl(s) => self.delete_url = s,
             Message::DeleteUrlNow => {

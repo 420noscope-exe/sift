@@ -285,16 +285,24 @@ impl SearchIndex {
         })
     }
 
-    /// Document count per domain (approximate until deleted docs are merged away).
+    /// Live document count per domain. Deleted documents stay in the term
+    /// dictionary until segments merge, so they are subtracted here; domains
+    /// with no live documents are left out.
     pub fn domains(&self) -> Result<BTreeMap<String, u64>> {
         let searcher = self.reader.searcher();
         let mut out = BTreeMap::new();
         for seg in searcher.segment_readers() {
             let inv = seg.inverted_index(self.f.domain)?;
+            let alive = seg.alive_bitset();
             let mut stream = inv.terms().stream()?;
             while let Some((term, info)) = stream.next() {
-                let name = String::from_utf8_lossy(term).into_owned();
-                *out.entry(name).or_insert(0) += info.doc_freq as u64;
+                let n = match alive {
+                    Some(alive) => inv.read_postings_from_terminfo(info, IndexRecordOption::Basic)?.doc_freq_given_deletes(alive),
+                    None => info.doc_freq,
+                };
+                if n > 0 {
+                    *out.entry(String::from_utf8_lossy(term).into_owned()).or_insert(0) += n as u64;
+                }
             }
         }
         Ok(out)
@@ -361,9 +369,12 @@ mod tests {
         assert_eq!(idx.stats().unwrap().documents, 3);
         assert_eq!(idx.get("https://example.com/cats").unwrap().unwrap().title, "Cats v2");
 
+        assert_eq!(idx.domains().unwrap().len(), 3);
         idx.delete_domain("www.Example.com");
         idx.commit().unwrap();
         assert_eq!(idx.stats().unwrap().documents, 2);
+        // Gone from the domain list right away, before any merge.
+        assert!(!idx.domains().unwrap().contains_key("example.com"));
         assert!(idx.get("https://example.com/cats").unwrap().is_none());
         idx.optimize().unwrap();
         assert_eq!(idx.domains().unwrap().len(), 2);
