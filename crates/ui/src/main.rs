@@ -7,7 +7,9 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::process::{Child, Command};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::widget::{button, checkbox, column, container, row, rule, scrollable, space, text, text_input};
@@ -115,6 +117,8 @@ struct App {
     client: reqwest::Client,
     server_up: bool,
     child: Option<Child>,
+    /// Last stderr lines of the server started from here, shown if it exits.
+    child_err: Arc<Mutex<Vec<String>>>,
     stats: Option<Value>,
     jobs: Vec<JobStatus>,
     domains: Vec<(String, u64)>,
@@ -224,6 +228,7 @@ impl App {
             client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap(),
             server_up: false,
             child: None,
+            child_err: Arc::default(),
             stats: None,
             jobs: Vec::new(),
             domains: Vec::new(),
@@ -249,15 +254,18 @@ impl App {
         let (_, n) = self.shots.as_mut()?;
         *n += 1;
         let step = *n;
-        if step < 3 {
-            return None; // let the first poll land
+        if step == 1 && std::env::var_os("LSEARCH_UI_START").is_some() {
+            return Some(self.update(Message::StartServer));
         }
-        let i = (step - 3) / 2;
+        if step < 6 {
+            return None; // let the server start (or fail) and the first poll land
+        }
+        let i = (step - 6) / 2;
         if i >= TABS.len() {
             return Some(iced::exit());
         }
         let tab = TABS[i];
-        if (step - 3) % 2 == 0 {
+        if (step - 6) % 2 == 0 {
             return Some(self.update(Message::Tab(tab)));
         }
         Some(iced::window::latest().and_then(iced::window::screenshot).map(move |s| Message::Shot(tab, s)))
@@ -326,7 +334,8 @@ impl App {
                 }
                 if let Some(ch) = &mut self.child {
                     if let Ok(Some(code)) = ch.try_wait() {
-                        self.status = format!("Server exited ({code}). Run `lsearch serve` in a terminal to see why.");
+                        let err = self.child_err.lock().unwrap().join("\n");
+                        self.status = if err.trim().is_empty() { format!("Server exited ({code}).") } else { format!("Server exited ({code}):\n{err}") };
                         self.child = None;
                     }
                 }
@@ -338,6 +347,9 @@ impl App {
                 self.stats = stats;
                 self.jobs = jobs;
                 if self.server_up && !was_up {
+                    if self.status.starts_with("Starting server") {
+                        self.status = format!("Server running at {}.", self.base);
+                    }
                     return self.load_domains();
                 }
             }
@@ -360,13 +372,57 @@ impl App {
                 return Task::batch([self.poll(), self.load_domains()]);
             }
             Message::StartServer => {
+                // Use what the Settings tab shows, saving edits that were not saved yet.
+                let cfg = match apply_form(&self.cfg, &self.form) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.status = format!("Fix the settings first: {e}");
+                        return Task::none();
+                    }
+                };
+                if cfg != self.cfg {
+                    if let Err(e) = cfg.save(&config::config_path()) {
+                        self.status = format!("Could not save settings: {e:#}");
+                        return Task::none();
+                    }
+                    self.cfg = cfg;
+                }
+                self.base = base_url(&self.cfg);
                 let exe = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(|d| d.join(if cfg!(windows) { "lsearch.exe" } else { "lsearch" })))
                     .filter(|p| p.exists())
                     .unwrap_or_else(|| "lsearch".into());
-                match Command::new(&exe).arg("serve").spawn() {
-                    Ok(ch) => {
+                let mut cmd = Command::new(&exe);
+                cmd.arg("serve")
+                    .arg("--bind")
+                    .arg(self.cfg.server.bind.to_string())
+                    .arg("--port")
+                    .arg(self.cfg.server.port.to_string())
+                    .env("LSEARCH_CONFIG", config::config_path())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console pops up
+                }
+                match cmd.spawn() {
+                    Ok(mut ch) => {
+                        let lines = self.child_err.clone();
+                        lines.lock().unwrap().clear();
+                        if let Some(err) = ch.stderr.take() {
+                            std::thread::spawn(move || {
+                                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                                    let mut l = lines.lock().unwrap();
+                                    l.push(strip_ansi(&line));
+                                    let n = l.len();
+                                    if n > 8 {
+                                        l.drain(..n - 8);
+                                    }
+                                }
+                            });
+                        }
                         self.child = Some(ch);
                         self.status = format!("Starting server on {}…", self.base);
                     }
@@ -730,4 +786,22 @@ fn save_png(path: &std::path::Path, shot: &iced::window::Screenshot) -> Result<(
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
     w.write_image_data(&shot.rgba).map_err(|e| e.to_string())
+}
+
+/// Drop terminal colour codes from a log line.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
