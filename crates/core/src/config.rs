@@ -1,0 +1,173 @@
+//! Settings file (TOML) and on-disk locations.
+//!
+//! Nothing secret lives here: local-search needs no API keys. If a future
+//! feature needs one, it must go in the OS keyring, never in this file.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Everything the daemon and UI can be configured with.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub crawl: CrawlConfig,
+    pub storage: StorageConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerConfig {
+    /// Address the HTTP API binds to. Loopback by default, so nothing outside
+    /// this machine can reach it.
+    pub bind: IpAddr,
+    /// Port 80 by default. Ports below 1024 need `setcap` on Linux (see README).
+    pub port: u16,
+    /// Results per page when a request does not say.
+    pub default_limit: usize,
+    /// Upper bound on `limit`.
+    pub max_limit: usize,
+    /// Allow admin endpoints from non-loopback clients. Off by default: when
+    /// the API is exposed on a LAN, only searching is open to other hosts.
+    pub remote_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CrawlConfig {
+    pub user_agent: String,
+    /// Minimum delay between two requests to the same host.
+    pub per_host_delay_ms: u64,
+    /// Pages fetched in parallel (across different hosts).
+    pub concurrency: usize,
+    pub request_timeout_secs: u64,
+    /// Pages larger than this are skipped.
+    pub max_page_bytes: usize,
+    pub respect_robots: bool,
+    /// Defaults for new crawl jobs.
+    pub default_max_depth: u32,
+    pub default_max_pages: usize,
+    pub default_same_domain: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// Data directory (index lives in `<data_dir>/index`). Empty = platform default.
+    pub data_dir: Option<PathBuf>,
+    /// Indexing memory budget for the Tantivy writer.
+    pub writer_memory_mb: usize,
+    /// Store at most this many characters of page text (used for snippets and /page).
+    pub max_stored_chars: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { server: ServerConfig::default(), crawl: CrawlConfig::default(), storage: StorageConfig::default() }
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self { bind: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 80, default_limit: 10, max_limit: 100, remote_admin: false }
+    }
+}
+
+impl Default for CrawlConfig {
+    fn default() -> Self {
+        Self {
+            user_agent: format!("local-search/{} (+personal crawler)", env!("CARGO_PKG_VERSION")),
+            per_host_delay_ms: 1000,
+            concurrency: 8,
+            request_timeout_secs: 20,
+            max_page_bytes: 5 * 1024 * 1024,
+            respect_robots: true,
+            default_max_depth: 2,
+            default_max_pages: 500,
+            default_same_domain: true,
+        }
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self { data_dir: None, writer_memory_mb: 128, max_stored_chars: 200_000 }
+    }
+}
+
+impl ServerConfig {
+    pub fn addr(&self) -> SocketAddr {
+        SocketAddr::new(self.bind, self.port)
+    }
+}
+
+fn dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("", "", "local-search")
+}
+
+/// `$LSEARCH_CONFIG`, else `~/.config/local-search/config.toml` (platform equivalent).
+pub fn config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("LSEARCH_CONFIG") {
+        return p.into();
+    }
+    dirs().map(|d| d.config_dir().join("config.toml")).unwrap_or_else(|| "local-search.toml".into())
+}
+
+impl Config {
+    /// Load from `path`, or defaults if it does not exist.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => toml::from_str(&s).with_context(|| format!("parsing {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// `$LSEARCH_DATA`, else `storage.data_dir`, else `~/.local/share/local-search`.
+    pub fn data_dir(&self) -> PathBuf {
+        if let Some(p) = std::env::var_os("LSEARCH_DATA") {
+            return p.into();
+        }
+        if let Some(p) = &self.storage.data_dir {
+            return p.clone();
+        }
+        dirs().map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| "local-search-data".into())
+    }
+
+    pub fn index_dir(&self) -> PathBuf {
+        self.data_dir().join("index")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        let mut c = Config::default();
+        c.server.port = 8080;
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        std::fs::write(&path, "[crawl]\nconcurrency = 2\n").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.crawl.concurrency, 2);
+        assert_eq!(c.server.port, 80);
+    }
+}

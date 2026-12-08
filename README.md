@@ -1,0 +1,58 @@
+# local-search
+
+A self-hosted search engine in Rust: crawl the sites you care about, keep the
+index on your own drives, and serve search over HTTP on port 80 so AI
+harnesses (vkllm first) can search with no API keys and no per-query cost.
+Linux and Windows.
+
+* `lsearch`: the daemon (HTTP API) and a small CLI.
+* `lsearch-ui`: an Iced desktop app to manage the index, crawls, storage
+  location and settings. It is not a search UI; search over HTTP.
+
+Docs: [architecture](docs/ARCHITECTURE.md) · [HTTP API](docs/API.md)
+
+## Build
+
+```bash
+cargo build --release
+```
+
+Binaries: `target/release/lsearch` and `target/release/lsearch-ui`
+(`.exe` on Windows). Keep them in the same folder so the UI can start the
+daemon.
+
+## Run
+
+```bash
+# Linux, once per build: allow port 80 without root
+sudo setcap 'cap_net_bind_service=+ep' target/release/lsearch
+target/release/lsearch serve            # or: lsearch serve --port 8080
+target/release/lsearch-ui               # manage it (or press "Start server" in the UI)
+```
+
+Crawl and search from the shell:
+
+```bash
+lsearch crawl https://docs.rs/tantivy --depth 1 --pages 50
+curl 'http://127.0.0.1/search?q=tantivy+query&format=json'
+```
+
+The CLI `crawl` and `search` commands open the index themselves, so run them
+while the daemon is stopped; with the daemon running, use the API or the UI.
+
+## Point vkllm (or any harness) at it
+
+Use it as a SearXNG instance: `http://127.0.0.1/search?q=<query>&format=json`.
+Or the native API: `GET /api/v1/search?q=…&limit=10`, then
+`GET /api/v1/page?url=…` to read a whole result.
+
+## Files
+
+| What | Linux | Windows |
+|---|---|---|
+| Config | `~/.config/local-search/config.toml` | `%APPDATA%\local-search\config\config.toml` |
+| Index (default) | `~/.local/share/local-search/index` | `%APPDATA%\local-search\data\index` |
+
+Move the index to another drive from the UI's Storage tab (or
+`POST /api/v1/storage/move`). `$LSEARCH_CONFIG` and `$LSEARCH_DATA` override
+both paths. There are no API keys or other secrets anywhere.

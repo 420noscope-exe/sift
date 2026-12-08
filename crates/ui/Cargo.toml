@@ -1,0 +1,24 @@
+[package]
+name = "lsearch-ui"
+description = "Desktop UI for local-search: manage the index, storage, crawling and settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lsearch-ui"
+path = "src/main.rs"
+
+[dependencies]
+lsearch-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+# Only for the $LSEARCH_UI_SCREENSHOTS test mode.
+png = "0.18"
+# CPU rendering keeps the GPUs free for vkllm.
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "tokio", "crisp"] }
+
+# Window-system backends exist only on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { version = "0.14", default-features = false, features = ["x11", "wayland", "linux-theme-detection"] }
