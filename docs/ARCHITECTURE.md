@@ -135,6 +135,17 @@ the copy fails, the index reopens at the old location and nothing is lost.
 Moves are refused while a crawl runs or when the target already holds an
 index.
 
+## Indexing memory
+
+`storage.writer_memory_mb` is the total memory for Tantivy's indexing
+buffers. It is split over indexing threads: one per core (up to 8), or more
+when a thread would get over Tantivy's per-thread limit of just under 4 GB
+(16 GB → at least 4 threads). The split is logged at start and shown in
+`/api/v1/stats` (`index.writer`) and the Settings tab. A bigger budget means
+fewer, larger segments between commits; crawls commit every 50 pages and
+imports every 5,000 articles, so very large values mostly sit unused, and
+crawl speed is set by the network and per-site delays, not by this.
+
 ## Storage limits
 
 Two settings keep the index from filling a drive (Settings tab, or
@@ -176,7 +187,7 @@ default_same_domain = true
 
 [storage]
 # data_dir = "D:\\local-search"
-writer_memory_mb = 128  # capped at 4096; more never helps since jobs commit often
+writer_memory_mb = 128  # total indexing memory, split over threads (each < 4 GB)
 max_stored_chars = 200000
 max_index_gb = 0        # stop growing at this size; 0 = no limit
 min_free_gb = 5         # stop when the drive has less free space; 0 = off

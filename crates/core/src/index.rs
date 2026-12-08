@@ -47,10 +47,34 @@ pub struct IndexStats {
     pub segments: usize,
     pub size_bytes: u64,
     pub path: PathBuf,
+    /// Indexing threads and memory per thread in use.
+    pub writer: WriterPlan,
 }
 
-/// Upper bound for `storage.writer_memory_mb`.
-pub const MAX_WRITER_MB: usize = 4096;
+/// How the indexing memory budget is split: Tantivy caps one thread's arena
+/// just under 4 GB, so a bigger total gets more threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriterPlan {
+    pub threads: usize,
+    pub per_thread_mb: usize,
+}
+
+// Tantivy 0.27's per-thread arena limits (indexer::index_writer, not re-exported).
+const MEMORY_BUDGET_NUM_BYTES_MIN: usize = 15 * 1_000_000;
+const MEMORY_BUDGET_NUM_BYTES_MAX: usize = u32::MAX as usize - 1_000_000;
+
+/// Split `total_mb` of indexing memory into threads: Tantivy's default
+/// (one per core, up to 8), more when a thread would exceed its ~4 GB arena
+/// limit, fewer when a thread would get under its 15 MB minimum.
+pub fn writer_plan(total_mb: usize) -> WriterPlan {
+    let total = total_mb.max(1).saturating_mul(1024 * 1024);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let mut threads = cores.max(total.div_ceil(MEMORY_BUDGET_NUM_BYTES_MAX));
+    if total / threads < MEMORY_BUDGET_NUM_BYTES_MIN {
+        threads = (total / MEMORY_BUDGET_NUM_BYTES_MIN).max(1);
+    }
+    WriterPlan { threads, per_thread_mb: total / threads / (1024 * 1024) }
+}
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -66,6 +90,7 @@ pub struct SearchIndex {
     index: Index,
     reader: IndexReader,
     writer: Mutex<IndexWriter>,
+    plan: WriterPlan,
     f: Fields,
     max_stored_chars: usize,
 }
@@ -96,10 +121,12 @@ impl SearchIndex {
         let mmap = tantivy::directory::MmapDirectory::open(dir)?;
         let index = Index::open_or_create(mmap, schema).with_context(|| format!("opening index in {}", dir.display()))?;
         let reader = index.reader_builder().reload_policy(ReloadPolicy::OnCommitWithDelay).try_into()?;
-        // Crawls and imports commit every few thousand documents, which flushes
-        // the buffer anyway, so more than a few GB is never used: cap it.
-        let writer = index.writer(writer_memory_mb.clamp(16, MAX_WRITER_MB) * 1024 * 1024)?;
-        Ok(Self { dir: dir.to_path_buf(), index, reader, writer: Mutex::new(writer), f, max_stored_chars })
+        // The whole budget is used, split over as many threads as it needs.
+        let plan = writer_plan(writer_memory_mb.max(16));
+        let total = (writer_memory_mb.max(16) * 1024 * 1024).max(plan.threads * MEMORY_BUDGET_NUM_BYTES_MIN);
+        let writer = index.writer_with_num_threads(plan.threads, total)?;
+        tracing::info!("indexing memory {writer_memory_mb} MB: {} threads x {} MB", plan.threads, plan.per_thread_mb);
+        Ok(Self { dir: dir.to_path_buf(), index, reader, writer: Mutex::new(writer), plan, f, max_stored_chars })
     }
 
     pub fn dir(&self) -> &Path {
@@ -254,6 +281,7 @@ impl SearchIndex {
             segments: searcher.segment_readers().len(),
             size_bytes: dir_size(&self.dir),
             path: self.dir.clone(),
+            writer: self.plan,
         })
     }
 
@@ -292,6 +320,19 @@ mod tests {
 
     fn page(url: &str, title: &str, text: &str) -> Page {
         Page { url: url.into(), title: title.into(), text: text.into(), crawled_at: 1_700_000_000 }
+    }
+
+    #[test]
+    fn writer_memory_split() {
+        // 16 GB needs at least 4 threads (each under 4 GB); nothing is capped.
+        let p = writer_plan(16_000);
+        assert!(p.threads >= 4 && p.per_thread_mb < 4096, "{p:?}");
+        assert!(p.threads * p.per_thread_mb >= 15_990);
+        assert!(writer_plan(64_000).threads >= 16);
+        assert_eq!(writer_plan(16).threads, 1);
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(dir.path(), 16_000, 100).unwrap();
+        assert_eq!(idx.stats().unwrap().writer, p);
     }
 
     #[test]

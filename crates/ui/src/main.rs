@@ -1029,7 +1029,15 @@ impl App {
             field("Maximum index size (GB, 0 = no limit)", &f.max_index_gb, Field::MaxIndexGb),
             field("Keep free on the drive (GB, 0 = off)", &f.min_free_gb, Field::MinFreeGb),
             text("Crawls stop and new documents are refused when either limit is hit.").size(13),
-            field("Indexing memory (MB, 128-1024 is plenty)", &f.writer_mb, Field::WriterMb),
+            field("Indexing memory, total (MB)", &f.writer_mb, Field::WriterMb),
+            text(match f.writer_mb.trim().parse::<usize>() {
+                Ok(mb) => {
+                    let p = lsearch_core::index::writer_plan(mb.max(16));
+                    format!("Split over {} indexing threads x {} MB each (one thread holds under 4 GB). Applies after a server restart.", p.threads, p.per_thread_mb)
+                }
+                Err(_) => "Enter a number of MB.".into(),
+            })
+            .size(13),
             field("Stored text per page (chars)", &f.max_chars, Field::MaxChars),
             text("Server").size(18),
             field("Bind address", &f.bind, Field::Bind),
