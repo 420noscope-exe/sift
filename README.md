@@ -51,6 +51,40 @@ Use it as a SearXNG instance: `http://127.0.0.1/search?q=<query>&format=json`.
 Or the native API: `GET /api/v1/search?q=…&limit=10`, then
 `GET /api/v1/page?url=…` to read a whole result.
 
+## Crawling Rust docs (docs.rs)
+
+Crawl each crate on its own, starting from its `all.html` page:
+
+| Setting | Value |
+|---|---|
+| Seed | `https://docs.rs/<crate>/latest/<crate>/all.html` |
+| Depth | 1 |
+| Use sitemaps | off |
+| Pages per site | ~1500 (raise it for very large crates) |
+
+Use the crate's library name in the path; it differs from the crate name when
+the name has dashes (`docs.rs/wgpu-core/latest/wgpu_core/all.html`). Tested
+with iced and ash.
+
+```bash
+lsearch crawl https://docs.rs/iced/latest/iced/all.html --depth 1 --pages 1500 --no-sitemaps
+lsearch crawl https://docs.rs/ash/latest/ash/all.html --depth 1 --pages 1500 --no-sitemaps
+```
+
+Why each setting:
+
+* **`all.html`** links every item in the crate (iced: 1,113 pages, all under
+  `/iced/latest/`), so depth 1 reaches the whole current API.
+* **Depth 1** stops there. At depth 2 the crawl also follows the crate
+  page's version list, source views and dependency crates.
+* **Sitemaps off**, because docs.rs has no sitemap in its robots.txt, so the
+  crawler falls back to `docs.rs/sitemap.xml`. That file lists every crate on
+  docs.rs and would queue thousands of unrelated crates.
+* **Keep docs.rs out of batch crawls** that have sitemaps on, for the same reason.
+
+Crawls are breadth-first per site, so a lower page cap keeps the pages
+closest to the seed. It is no substitute for the settings above.
+
 ## Files
 
 | What | Linux | Windows |
