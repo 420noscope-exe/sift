@@ -1,16 +1,16 @@
 [package]
-name = "lsearch-server"
-description = "local-search daemon: HTTP search API (port 80 by default) and admin API."
+name = "sift_server"
+description = "sift daemon: HTTP search API (port 80 by default) and admin API."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "lsearch"
+name = "sift"
 path = "src/main.rs"
 
 [dependencies]
-lsearch-core.workspace = true
+sift_core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

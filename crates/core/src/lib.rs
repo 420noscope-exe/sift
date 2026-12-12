@@ -1,4 +1,4 @@
-//! local-search core: config, index, crawler, and the [`Engine`] that ties
+//! Sift core: config, index, crawler, and the [`Engine`] that ties
 //! them together for the daemon.
 
 pub mod config;
@@ -101,8 +101,8 @@ impl Engine {
     /// drive) and keep using it from there. Refused while a crawl runs. The
     /// target must not already hold an index.
     pub fn move_storage(&self, data_dir: &Path) -> Result<()> {
-        if std::env::var_os("LSEARCH_DATA").is_some() {
-            bail!("$LSEARCH_DATA is set and overrides the storage location; unset it first");
+        if std::env::var_os("SIFT_DATA").is_some() {
+            bail!("$SIFT_DATA is set and overrides the storage location; unset it first");
         }
         if self.jobs().iter().any(|j| j.state == JobState::Running) {
             bail!("a crawl is running; cancel it or wait for it to finish first");

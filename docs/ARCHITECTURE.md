@@ -1,6 +1,6 @@
-# local-search architecture
+# Sift architecture
 
-local-search is a self-hosted web search engine. It crawls sites you choose,
+Sift is a self-hosted web search engine. It crawls sites you choose,
 keeps a full-text index on your own disk, and answers search queries over
 HTTP, so AI harnesses (vkllm first) can search the web with no API keys and
 no per-query cost. Linux and Windows are supported; macOS is not a target.
@@ -8,7 +8,7 @@ no per-query cost. Linux and Windows are supported; macOS is not a target.
 ## Components
 
 ```
-                 ┌──────────────────────────── lsearch (daemon) ───────────────────────────┐
+                 ┌──────────────────────────── sift (daemon) ───────────────────────────┐
   vkllm / any    │  axum HTTP server  ──►  Engine  ──►  SearchIndex (Tantivy, on disk)     │
   AI harness ───►│   public:  /search, /api/v1/search, /api/v1/page, /health                │
   browser        │   admin:   /api/v1/{stats,domains,documents,crawl,settings,storage/move} │
@@ -17,14 +17,14 @@ no per-query cost. Linux and Windows are supported; macOS is not a target.
                  │                           (tokio tasks, reqwest, robots.txt)            │
                  └────────────────────────────────▲────────────────────────────────────────┘
                                                   │ loopback admin API (JSON)
-                                   lsearch-ui (Iced desktop app)
+                                   sift_ui (Iced desktop app)
 ```
 
 | Crate | Path | Role |
 |---|---|---|
-| `lsearch-core` | `crates/core` | Config, Tantivy index, HTML extraction, crawler, `Engine` (shared state) |
-| `lsearch-server` | `crates/server` | `lsearch` binary: HTTP API (`serve`) plus `crawl`, `search`, `config` CLI commands |
-| `lsearch-ui` | `crates/ui` | `lsearch-ui` binary: Iced app for index, crawling, storage, settings |
+| `sift_core` | `crates/core` | Config, Tantivy index, HTML extraction, crawler, `Engine` (shared state) |
+| `sift_server` | `crates/server` | `sift` binary: HTTP API (`serve`) plus `crawl`, `search`, `config` CLI commands |
+| `sift_ui` | `crates/ui` | `sift_ui` binary: Iced app for index, crawling, storage, settings |
 
 ### Why the UI talks HTTP instead of opening the index
 
@@ -121,10 +121,10 @@ they are parsed leniently.
 
 `<data_dir>` is resolved in this order:
 
-1. `$LSEARCH_DATA` (locks the location; the UI and API refuse to move it).
+1. `$SIFT_DATA` (locks the location; the UI and API refuse to move it).
 2. `storage.data_dir` in the config file.
-3. Platform default: `~/.local/share/local-search` on Linux,
-   `%APPDATA%\local-search\data` on Windows.
+3. Platform default: `~/.local/share/sift` on Linux,
+   `%APPDATA%\sift\data` on Windows.
 
 Changing it (Storage tab, `POST /api/v1/storage/move`, or `storage.data_dir`
 in `PUT /api/v1/settings`) **moves** the index: the daemon commits, closes
@@ -162,9 +162,9 @@ the limit, to continue.
 
 ## Configuration
 
-TOML file, `$LSEARCH_CONFIG` or `~/.config/local-search/config.toml`
-(`%APPDATA%\local-search\config\config.toml` on Windows). Every key is
-optional. `lsearch config` prints the path and the current values.
+TOML file, `$SIFT_CONFIG` or `~/.config/sift/config.toml`
+(`%APPDATA%\sift\config\config.toml` on Windows). Every key is
+optional. `sift config` prints the path and the current values.
 
 ```toml
 [server]
@@ -175,7 +175,7 @@ max_limit = 100
 remote_admin = false    # admin API from other machines
 
 [crawl]
-user_agent = "local-search/0.1.0 (+personal crawler)"
+user_agent = "sift/0.1.0 (+personal crawler)"
 per_host_delay_ms = 1000
 concurrency = 32
 request_timeout_secs = 20
@@ -187,7 +187,7 @@ default_max_total = 0     # cap for a whole crawl; 0 = none
 default_same_domain = true
 
 [storage]
-# data_dir = "D:\\local-search"
+# data_dir = "D:\\sift"
 writer_memory_mb = 128  # total indexing memory, split over threads (each < 4 GB)
 max_stored_chars = 200000
 max_index_gb = 0        # stop growing at this size; 0 = no limit
@@ -220,8 +220,8 @@ else applies to the next crawl or search.
 ## Port 80
 
 * **Linux:** ports below 1024 need a capability. Once per build:
-  `sudo setcap 'cap_net_bind_service=+ep' target/release/lsearch`, or use
-  `--port 8080`. `lsearch serve` prints this hint when the bind fails.
+  `sudo setcap 'cap_net_bind_service=+ep' target/release/sift`, or use
+  `--port 8080`. `sift serve` prints this hint when the bind fails.
 * **Windows:** port 80 needs no admin rights, but IIS or another
   `http.sys` user may already hold it (`netsh http show servicestate`).
 

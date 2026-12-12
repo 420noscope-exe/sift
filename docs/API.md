@@ -1,4 +1,4 @@
-# local-search HTTP API
+# Sift HTTP API
 
 Base URL: `http://127.0.0.1` (port 80 by default; `server.port` in the config).
 All JSON. No authentication: the server is loopback-only by default.
@@ -97,11 +97,11 @@ HTML search box for humans.
 ```json
 {
   "version": "0.1.0",
-  "index": {"documents": 1234, "segments": 4, "size_bytes": 5242880, "path": "/home/u/.local/share/local-search/index"},
+  "index": {"documents": 1234, "segments": 4, "size_bytes": 5242880, "path": "/home/u/.local/share/sift/index"},
   "domains": 12,
   "crawls_running": 1,
-  "config_path": "/home/u/.config/local-search/config.toml",
-  "data_dir": "/home/u/.local/share/local-search",
+  "config_path": "/home/u/.config/sift/config.toml",
+  "data_dir": "/home/u/.local/share/sift",
   "data_dir_from_env": false,
   "free_bytes": 123456789,
   "max_index_gb": 0,
@@ -280,8 +280,8 @@ works on Windows too. The UI's Stop button uses it.
 ### `POST /api/v1/storage/move`
 
 Move the index to another folder or drive and use it from there:
-`{"data_dir": "D:\\local-search"}` → `{"data_dir": "…", "index_dir": "…\\index"}`.
+`{"data_dir": "D:\\sift"}` → `{"data_dir": "…", "index_dir": "…\\index"}`.
 
 `409` when a crawl is running, the target already holds an index, or
-`$LSEARCH_DATA` is set. Searches arriving during the move get a `500`
+`$SIFT_DATA` is set. Searches arriving during the move get a `500`
 "index is being moved" error for its duration.

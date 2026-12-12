@@ -1,6 +1,6 @@
 [package]
-name = "lsearch-core"
-description = "Index, crawler, config and storage for local-search."
+name = "sift_core"
+description = "Index, crawler, config and storage for sift."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,12 +1,12 @@
-# local-search
+# Sift
 
 A self-hosted search engine in Rust: crawl the sites you care about, keep the
 index on your own drives, and serve search over HTTP on port 80 so AI
 harnesses (vkllm first) can search with no API keys and no per-query cost.
 Linux and Windows.
 
-* `lsearch`: the daemon (HTTP API) and a small CLI.
-* `lsearch-ui`: an Iced desktop app to manage the index, crawls, Wikipedia
+* `sift`: the daemon (HTTP API) and a small CLI.
+* `sift_ui`: an Iced desktop app to manage the index, crawls, Wikipedia
   imports, scheduled re-crawls, storage location and limits, and settings.
   It is not a search UI; search over HTTP.
 
@@ -18,7 +18,7 @@ Docs: [architecture](docs/ARCHITECTURE.md) · [HTTP API](docs/API.md)
 cargo build --release
 ```
 
-Binaries: `target/release/lsearch` and `target/release/lsearch-ui`
+Binaries: `target/release/sift` and `target/release/sift_ui`
 (`.exe` on Windows). Keep them in the same folder so the UI can start the
 daemon.
 
@@ -26,17 +26,17 @@ daemon.
 
 ```bash
 # Linux, once per build: allow port 80 without root
-sudo setcap 'cap_net_bind_service=+ep' target/release/lsearch
-target/release/lsearch serve            # or: lsearch serve --port 8080
-target/release/lsearch-ui               # manage it (or press "Start server" in the UI)
+sudo setcap 'cap_net_bind_service=+ep' target/release/sift
+target/release/sift serve            # or: sift serve --port 8080
+target/release/sift_ui               # manage it (or press "Start server" in the UI)
 ```
 
 Crawl, import and search from the shell:
 
 ```bash
-lsearch crawl https://docs.rs/tantivy --depth 1 --pages 50   # --pages is per site; --total caps the whole crawl
-lsearch import simplewiki          # ~290k articles, ~0.5 GB index, ~2 min
-lsearch import enwiki --intro      # all of English Wikipedia, first sections only
+sift crawl https://docs.rs/tantivy --depth 1 --pages 50   # --pages is per site; --total caps the whole crawl
+sift import simplewiki          # ~290k articles, ~0.5 GB index, ~2 min
+sift import enwiki --intro      # all of English Wikipedia, first sections only
 curl 'http://127.0.0.1/search?q=tantivy+query&format=json'
 ```
 
@@ -67,8 +67,8 @@ the name has dashes (`docs.rs/wgpu-core/latest/wgpu_core/all.html`). Tested
 with iced and ash.
 
 ```bash
-lsearch crawl https://docs.rs/iced/latest/iced/all.html --depth 1 --pages 1500 --no-sitemaps
-lsearch crawl https://docs.rs/ash/latest/ash/all.html --depth 1 --pages 1500 --no-sitemaps
+sift crawl https://docs.rs/iced/latest/iced/all.html --depth 1 --pages 1500 --no-sitemaps
+sift crawl https://docs.rs/ash/latest/ash/all.html --depth 1 --pages 1500 --no-sitemaps
 ```
 
 Why each setting:
@@ -89,9 +89,9 @@ closest to the seed. It is no substitute for the settings above.
 
 | What | Linux | Windows |
 |---|---|---|
-| Config | `~/.config/local-search/config.toml` | `%APPDATA%\local-search\config\config.toml` |
-| Index (default) | `~/.local/share/local-search/index` | `%APPDATA%\local-search\data\index` |
+| Config | `~/.config/sift/config.toml` | `%APPDATA%\sift\config\config.toml` |
+| Index (default) | `~/.local/share/sift/index` | `%APPDATA%\sift\data\index` |
 
 Move the index to another drive from the UI's Storage tab (or
-`POST /api/v1/storage/move`). `$LSEARCH_CONFIG` and `$LSEARCH_DATA` override
+`POST /api/v1/storage/move`). `$SIFT_CONFIG` and `$SIFT_DATA` override
 both paths. There are no API keys or other secrets anywhere.

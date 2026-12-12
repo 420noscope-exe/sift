@@ -11,7 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use lsearch_core::{Config, Engine, ImportSpec, JobSpec, Page, Schedule, SearchResults};
+use sift_core::{Config, Engine, ImportSpec, JobSpec, Page, Schedule, SearchResults};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -170,14 +170,14 @@ async fn stats(State(engine): State<AppState>) -> ApiResult<Json<Value>> {
         "version": env!("CARGO_PKG_VERSION"),
         "index": idx.stats()?,
         "domains": idx.domains()?.len(),
-        "crawls_running": jobs.iter().filter(|j| j.state == lsearch_core::JobState::Running).count(),
+        "crawls_running": jobs.iter().filter(|j| j.state == sift_core::JobState::Running).count(),
         "config_path": engine.config_path(),
         "data_dir": cfg.data_dir(),
-        "data_dir_from_env": std::env::var_os("LSEARCH_DATA").is_some(),
-        "free_bytes": lsearch_core::free_bytes(&cfg.data_dir()),
+        "data_dir_from_env": std::env::var_os("SIFT_DATA").is_some(),
+        "free_bytes": sift_core::free_bytes(&cfg.data_dir()),
         "max_index_gb": cfg.storage.max_index_gb,
         "min_free_gb": cfg.storage.min_free_gb,
-        "storage_limit": lsearch_core::storage_limit(&idx, &cfg.storage),
+        "storage_limit": sift_core::storage_limit(&idx, &cfg.storage),
     })))
 }
 
@@ -199,7 +199,7 @@ async fn add_document(State(engine): State<AppState>, Json(d): Json<NewDocument>
         return Err(bad("url must be http(s):// or file://"));
     }
     let idx = engine.index()?;
-    if let Some(why) = lsearch_core::storage_limit(&idx, &engine.config().storage) {
+    if let Some(why) = sift_core::storage_limit(&idx, &engine.config().storage) {
         return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE, why));
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as i64).unwrap_or(0);
@@ -374,12 +374,12 @@ fn form(q: &str) -> String {
 }
 
 async fn home() -> Html<String> {
-    Html(format!("<!doctype html><meta charset=utf-8><title>local-search</title><style>{STYLE}</style><h1>local-search</h1>{}", form("")))
+    Html(format!("<!doctype html><meta charset=utf-8><title>Sift</title><style>{STYLE}</style><h1>Sift</h1>{}", form("")))
 }
 
 fn results_page(q: &str, r: &SearchResults) -> String {
     let mut out = format!(
-        "<!doctype html><meta charset=utf-8><title>{} - local-search</title><style>{STYLE}</style>{}<p class=s>{} results ({:.1} ms)</p>",
+        "<!doctype html><meta charset=utf-8><title>{} - Sift</title><style>{STYLE}</style>{}<p class=s>{} results ({:.1} ms)</p>",
         esc(q),
         form(q),
         r.total,

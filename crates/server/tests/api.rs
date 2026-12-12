@@ -25,11 +25,11 @@ async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>) 
 async fn search_admin_and_storage() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("config.toml");
-    let mut cfg = lsearch_core::Config::default();
+    let mut cfg = sift_core::Config::default();
     cfg.storage.data_dir = Some(tmp.path().join("drive1"));
     cfg.save(&cfg_path).unwrap();
-    let engine = lsearch_core::Engine::open(cfg_path).unwrap();
-    let app = lsearch_server::router(engine);
+    let engine = sift_core::Engine::open(cfg_path).unwrap();
+    let app = sift_server::router(engine);
 
     let (s, _) = call(&app, "GET", "/health", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -117,16 +117,16 @@ async fn crawl_stops_at_size_limit() {
 
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("config.toml");
-    let mut cfg = lsearch_core::Config::default();
+    let mut cfg = sift_core::Config::default();
     cfg.storage.data_dir = Some(tmp.path().join("data"));
     cfg.storage.max_index_gb = 10_000.0 / (1024.0 * 1024.0 * 1024.0); // ~10 KB
     cfg.storage.min_free_gb = 0.0;
     cfg.crawl.per_host_delay_ms = 0;
     cfg.crawl.respect_robots = false;
     cfg.save(&cfg_path).unwrap();
-    let engine = lsearch_core::Engine::open(cfg_path).unwrap();
+    let engine = sift_core::Engine::open(cfg_path).unwrap();
     let job = engine
-        .start_crawl(&lsearch_core::JobSpec { seeds: vec![format!("http://127.0.0.1:{port}/p/0")], max_depth: Some(100), max_pages: Some(120), ..Default::default() })
+        .start_crawl(&sift_core::JobSpec { seeds: vec![format!("http://127.0.0.1:{port}/p/0")], max_depth: Some(100), max_pages: Some(120), ..Default::default() })
         .unwrap();
     let wait = |id: u64| {
         let engine = engine.clone();
@@ -134,14 +134,14 @@ async fn crawl_stops_at_size_limit() {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 let s = engine.job(id).unwrap();
-                if s.state != lsearch_core::JobState::Running {
+                if s.state != sift_core::JobState::Running {
                     return s;
                 }
             }
         }
     };
     let status = wait(job.id).await;
-    assert_eq!(status.state, lsearch_core::JobState::StorageFull, "{status:?}");
+    assert_eq!(status.state, sift_core::JobState::StorageFull, "{status:?}");
     assert!(status.indexed >= 50 && status.indexed < 120, "{status:?}");
     assert!(status.resumable);
     assert!(status.last_error.unwrap().contains("index size limit"));
@@ -152,7 +152,7 @@ async fn crawl_stops_at_size_limit() {
     engine.update_config(c).unwrap();
     engine.resume_job(job.id).unwrap();
     let status = wait(job.id).await;
-    assert_eq!(status.state, lsearch_core::JobState::Done, "{status:?}");
+    assert_eq!(status.state, sift_core::JobState::Done, "{status:?}");
     let docs = engine.index().unwrap().stats().unwrap().documents;
     assert!((118..=121).contains(&docs), "{docs} documents, {status:?}");
     // The sitemap-only page was found.
@@ -160,7 +160,7 @@ async fn crawl_stops_at_size_limit() {
 
     // A due schedule starts a crawl once, not twice.
     let mut c = engine.config();
-    c.schedules.push(lsearch_core::Schedule {
+    c.schedules.push(sift_core::Schedule {
         name: "site".into(),
         seeds: vec![format!("http://127.0.0.1:{port}/p/0")],
         max_depth: Some(0),
@@ -193,7 +193,7 @@ async fn multi_site_crawl_gives_each_site_its_budget() {
 
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("config.toml");
-    let mut cfg = lsearch_core::Config::default();
+    let mut cfg = sift_core::Config::default();
     cfg.storage.data_dir = Some(tmp.path().join("data"));
     cfg.storage.min_free_gb = 0.0;
     cfg.crawl.per_host_delay_ms = 0;
@@ -201,19 +201,19 @@ async fn multi_site_crawl_gives_each_site_its_budget() {
     cfg.crawl.use_sitemaps = false;
     cfg.crawl.default_max_pages = 12; // per site
     cfg.save(&cfg_path).unwrap();
-    let engine = lsearch_core::Engine::open(cfg_path).unwrap();
+    let engine = sift_core::Engine::open(cfg_path).unwrap();
     let seeds: Vec<String> = (2..12).map(|i| format!("http://127.0.0.{i}:{port}/p/0")).collect();
-    let job = engine.start_crawl(&lsearch_core::JobSpec { seeds, max_depth: Some(10), ..Default::default() }).unwrap();
+    let job = engine.start_crawl(&sift_core::JobSpec { seeds, max_depth: Some(10), ..Default::default() }).unwrap();
     assert_eq!(job.max_pages, 0, "no total cap by default");
     assert_eq!(job.max_pages_per_site, Some(12));
     let s = loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let s = engine.job(job.id).unwrap();
-        if s.state != lsearch_core::JobState::Running {
+        if s.state != sift_core::JobState::Running {
             break s;
         }
     };
-    assert_eq!(s.state, lsearch_core::JobState::Done, "{s:?}");
+    assert_eq!(s.state, sift_core::JobState::Done, "{s:?}");
     assert_eq!(s.indexed, 120, "10 sites x 12 pages: {s:?}");
     let domains = engine.index().unwrap().domains().unwrap();
     assert_eq!(domains.len(), 10);
@@ -222,11 +222,11 @@ async fn multi_site_crawl_gives_each_site_its_budget() {
 
     // A total cap still applies when given, and the note says so.
     let seeds: Vec<String> = (20..25).map(|i| format!("http://127.0.0.{i}:{port}/p/0")).collect();
-    let job = engine.start_crawl(&lsearch_core::JobSpec { seeds, max_depth: Some(10), max_pages: Some(20), ..Default::default() }).unwrap();
+    let job = engine.start_crawl(&sift_core::JobSpec { seeds, max_depth: Some(10), max_pages: Some(20), ..Default::default() }).unwrap();
     let s = loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let s = engine.job(job.id).unwrap();
-        if s.state != lsearch_core::JobState::Running {
+        if s.state != sift_core::JobState::Running {
             break s;
         }
     };

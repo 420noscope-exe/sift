@@ -1,6 +1,6 @@
 //! Settings file (TOML) and on-disk locations.
 //!
-//! Nothing secret lives here: local-search needs no API keys. If a future
+//! Nothing secret lives here: Sift needs no API keys. If a future
 //! feature needs one, it must go in the OS keyring, never in this file.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -128,7 +128,7 @@ impl Default for ServerConfig {
 impl Default for CrawlConfig {
     fn default() -> Self {
         Self {
-            user_agent: format!("local-search/{} (+personal crawler)", env!("CARGO_PKG_VERSION")),
+            user_agent: format!("sift/{} (+personal crawler)", env!("CARGO_PKG_VERSION")),
             per_host_delay_ms: 1000,
             concurrency: 32,
             request_timeout_secs: 20,
@@ -157,22 +157,49 @@ impl ServerConfig {
 }
 
 fn dirs() -> Option<directories::ProjectDirs> {
-    directories::ProjectDirs::from("", "", "local-search")
+    directories::ProjectDirs::from("", "", "sift")
 }
 
-/// `$LSEARCH_CONFIG`, else `~/.config/local-search/config.toml` (platform equivalent).
+/// `$SIFT_CONFIG`, else `~/.config/sift/config.toml` (platform equivalent).
 pub fn config_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("LSEARCH_CONFIG") {
+    if let Some(p) = std::env::var_os("SIFT_CONFIG") {
         return p.into();
     }
-    dirs().map(|d| d.config_dir().join("config.toml")).unwrap_or_else(|| "local-search.toml".into())
+    migrate_legacy_dirs();
+    dirs().map(|d| d.config_dir().join("config.toml")).unwrap_or_else(|| "sift.toml".into())
+}
+
+/// The project was called local-search before. Its config folder (settings,
+/// job checkpoints, schedules) and default data folder (the index) move to
+/// the new names once, when the new ones do not exist yet.
+fn migrate_legacy_dirs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (Some(old), Some(new)) = (directories::ProjectDirs::from("", "", "local-search"), dirs()) else { return };
+        for (from, to) in [(old.config_dir(), new.config_dir()), (old.data_dir(), new.data_dir())] {
+            if from.exists() && !to.exists() {
+                let moved = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::rename(from, to));
+                match moved {
+                    Ok(()) => tracing::info!("moved {} to {}", from.display(), to.display()),
+                    Err(e) => tracing::warn!("could not move {} to {}: {e}", from.display(), to.display()),
+                }
+            }
+        }
+    });
 }
 
 impl Config {
     /// Load from `path`, or defaults if it does not exist.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(s) => toml::from_str(&s).with_context(|| format!("parsing {}", path.display())),
+            Ok(s) => {
+                let mut c: Self = toml::from_str(&s).with_context(|| format!("parsing {}", path.display()))?;
+                // The default user agent from before the rename.
+                if c.crawl.user_agent.starts_with("local-search/") {
+                    c.crawl.user_agent = CrawlConfig::default().user_agent;
+                }
+                Ok(c)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -188,15 +215,15 @@ impl Config {
         Ok(())
     }
 
-    /// `$LSEARCH_DATA`, else `storage.data_dir`, else `~/.local/share/local-search`.
+    /// `$SIFT_DATA`, else `storage.data_dir`, else `~/.local/share/sift`.
     pub fn data_dir(&self) -> PathBuf {
-        if let Some(p) = std::env::var_os("LSEARCH_DATA") {
+        if let Some(p) = std::env::var_os("SIFT_DATA") {
             return p.into();
         }
         if let Some(p) = &self.storage.data_dir {
             return p.clone();
         }
-        dirs().map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| "local-search-data".into())
+        dirs().map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| "sift-data".into())
     }
 
     pub fn index_dir(&self) -> PathBuf {

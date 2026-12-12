@@ -1,24 +1,24 @@
-//! `lsearch`: the local-search daemon.
+//! `sift`: the Sift daemon.
 //!
 //! ```text
-//! lsearch serve [--bind ADDR] [--port N]   run the HTTP API (default 127.0.0.1:80)
-//! lsearch crawl URL... [--depth N] [--pages N per site] [--total N] [--any-domain] [--no-sitemaps] [--delay MS]
+//! sift serve [--bind ADDR] [--port N]   run the HTTP API (default 127.0.0.1:80)
+//! sift crawl URL... [--depth N] [--pages N per site] [--total N] [--any-domain] [--no-sitemaps] [--delay MS]
 //!                                          one-off crawl into the index, then exit
-//! lsearch import SOURCE [--intro] [--max N] [--parallel N]
+//! sift import SOURCE [--intro] [--max N] [--parallel N]
 //!                                          import a Wikimedia dump (enwiki, simplewiki,
 //!                                          a dump URL, or a local file/folder)
-//! lsearch search QUERY...                  query the index from the shell
-//! lsearch config                           print the config path and current settings
+//! sift search QUERY...                  query the index from the shell
+//! sift config                           print the config path and current settings
 //! ```
 
 use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context, Result, bail};
-use lsearch_core::{Engine, ImportMode, ImportSpec, JobSpec, JobState, JobStatus, config};
+use sift_core::{Engine, ImportMode, ImportSpec, JobSpec, JobState, JobStatus, config};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  lsearch serve [--bind ADDR] [--port N]\n  lsearch crawl URL... [--depth N] [--pages N per site] [--total N] [--any-domain] [--no-sitemaps] [--delay MS]\n  lsearch import SOURCE [--intro] [--max N] [--parallel N]\n  lsearch search QUERY...\n  lsearch config"
+        "usage:\n  sift serve [--bind ADDR] [--port N]\n  sift crawl URL... [--depth N] [--pages N per site] [--total N] [--any-domain] [--no-sitemaps] [--delay MS]\n  sift import SOURCE [--intro] [--max N] [--parallel N]\n  sift search QUERY...\n  sift config"
     );
     std::process::exit(2);
 }
@@ -75,14 +75,14 @@ async fn serve(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && port < 1024 => bail!(
             "cannot bind {addr}: ports below 1024 need privileges.\n  Linux: sudo setcap 'cap_net_bind_service=+ep' {}\n  or use --port 8080",
-            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "lsearch".into())
+            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "sift".into())
         ),
         Err(e) => return Err(e).with_context(|| format!("binding {addr}")),
     };
     if !bind.is_loopback() {
         tracing::warn!("listening on {bind}: search is reachable from the network; admin stays loopback-only unless server.remote_admin");
     }
-    tracing::info!("local-search on http://{addr}  (index: {})", engine.config().index_dir().display());
+    tracing::info!("Sift on http://{addr}  (index: {})", engine.config().index_dir().display());
     let resumed = engine.resume_interrupted();
     if !resumed.is_empty() {
         tracing::info!("resumed interrupted jobs {resumed:?}");
@@ -98,7 +98,7 @@ async fn serve(engine: std::sync::Arc<Engine>, args: &[String]) -> Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
-    let app = lsearch_server::router(engine.clone()).layer(axum::middleware::from_fn(lsearch_server::security_headers));
+    let app = sift_server::router(engine.clone()).layer(axum::middleware::from_fn(sift_server::security_headers));
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown({
             let e = engine.clone();
@@ -165,7 +165,7 @@ async fn wait(engine: &std::sync::Arc<Engine>, job: JobStatus) -> Result<()> {
     let e = engine.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("stopping; `lsearch serve` resumes the job when it starts");
+            eprintln!("stopping; `sift serve` resumes the job when it starts");
             // Saved as interrupted, like a daemon shutdown.
             let _ = tokio::task::spawn_blocking(move || e.shutdown()).await;
         }

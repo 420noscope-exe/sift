@@ -1,4 +1,4 @@
-//! local-search management UI: index, crawling, storage and settings.
+//! Sift management UI: index, crawling, storage and settings.
 //!
 //! The UI never touches the index while the daemon runs: it talks to the
 //! daemon's loopback admin API. With the daemon stopped, settings and the
@@ -14,12 +14,12 @@ use std::time::Duration;
 
 use iced::widget::{button, checkbox, column, container, progress_bar, row, rule, scrollable, space, text, text_input};
 use iced::{Element, Length, Subscription, Task, Theme};
-use lsearch_core::{Config, Engine, JobKind, JobState, JobStatus, config};
+use sift_core::{Config, Engine, JobKind, JobState, JobStatus, config};
 use serde_json::{Value, json};
 
 fn main() -> iced::Result {
     iced::application(App::new, App::update, App::view)
-        .title("local-search")
+        .title("Sift")
         .theme(|_: &App| Theme::Dark)
         .subscription(App::subscription)
         .window_size((980.0, 700.0))
@@ -169,7 +169,7 @@ struct App {
     new_dir: String,
     busy: bool,
     status: String,
-    /// $LSEARCH_UI_SCREENSHOTS: save a PNG of every tab to this folder, then quit.
+    /// $SIFT_UI_SCREENSHOTS: save a PNG of every tab to this folder, then quit.
     shots: Option<(std::path::PathBuf, usize)>,
 }
 
@@ -255,7 +255,7 @@ async fn call(client: reqwest::Client, method: reqwest::Method, url: String, bod
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        lsearch_core::init_tls();
+        sift_core::init_tls();
         let cfg = Config::load(&config::config_path()).unwrap_or_default();
         let app = Self {
             tab: Tab::Index,
@@ -291,7 +291,7 @@ impl App {
             seeds: String::new(),
             busy: false,
             status: String::new(),
-            shots: std::env::var_os("LSEARCH_UI_SCREENSHOTS").map(|d| (d.into(), 0)),
+            shots: std::env::var_os("SIFT_UI_SCREENSHOTS").map(|d| (d.into(), 0)),
         };
         let poll = app.poll();
         (app, poll)
@@ -307,7 +307,7 @@ impl App {
         let (_, n) = self.shots.as_mut()?;
         *n += 1;
         let step = *n;
-        if step == 1 && std::env::var_os("LSEARCH_UI_START").is_some() {
+        if step == 1 && std::env::var_os("SIFT_UI_START").is_some() {
             return Some(self.update(Message::StartServer));
         }
         if step < 6 {
@@ -460,16 +460,16 @@ impl App {
                 self.base = base_url(&self.cfg);
                 let exe = std::env::current_exe()
                     .ok()
-                    .and_then(|p| p.parent().map(|d| d.join(if cfg!(windows) { "lsearch.exe" } else { "lsearch" })))
+                    .and_then(|p| p.parent().map(|d| d.join(if cfg!(windows) { "sift.exe" } else { "sift" })))
                     .filter(|p| p.exists())
-                    .unwrap_or_else(|| "lsearch".into());
+                    .unwrap_or_else(|| "sift".into());
                 let mut cmd = Command::new(&exe);
                 cmd.arg("serve")
                     .arg("--bind")
                     .arg(self.cfg.server.bind.to_string())
                     .arg("--port")
                     .arg(self.cfg.server.port.to_string())
-                    .env("LSEARCH_CONFIG", config::config_path())
+                    .env("SIFT_CONFIG", config::config_path())
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped());
                 #[cfg(windows)]
@@ -540,7 +540,7 @@ impl App {
                 let crawling = self.jobs.iter().any(|j| {
                     j.state == JobState::Running
                         && j.kind == JobKind::Crawl
-                        && j.seeds.iter().any(|s| lsearch_core::index::domain_of(s) == d)
+                        && j.seeds.iter().any(|s| sift_core::index::domain_of(s) == d)
                 });
                 if !self.server_up {
                     self.status = "Start the server first.".into();
@@ -952,7 +952,7 @@ impl App {
         }
         let when = |t: Option<i64>| -> String {
             let Some(t) = t else { return "never".into() };
-            let d = t - lsearch_core::jobs::now();
+            let d = t - sift_core::jobs::now();
             let ago = d < 0;
             let m = d.unsigned_abs() / 60;
             let s = if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{:.1} h", m as f64 / 60.0) } else { format!("{:.1} days", m as f64 / 1440.0) };
@@ -962,7 +962,7 @@ impl App {
             let s = &v["schedule"];
             let name = s["name"].as_str().unwrap_or_default().to_string();
             let seeds: Vec<&str> = s["seeds"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-            let next = v["next_run"].as_i64().map(|n| if n <= lsearch_core::jobs::now() { "due now".to_string() } else { when(Some(n)) }).unwrap_or_else(|| "disabled".into());
+            let next = v["next_run"].as_i64().map(|n| if n <= sift_core::jobs::now() { "due now".to_string() } else { when(Some(n)) }).unwrap_or_else(|| "disabled".into());
             let info = column![
                 text(format!("{name}: {}", seeds.join(" "))),
                 text(format!(
@@ -995,7 +995,7 @@ impl App {
     fn view_storage(&self) -> Element<'_, Message> {
         let s = |k: &[&str]| self.stat(k).cloned().unwrap_or(Value::Null);
         let path = s(&["index", "path"]).as_str().map(str::to_string).unwrap_or_else(|| self.cfg.index_dir().display().to_string());
-        let free = s(&["free_bytes"]).as_u64().or_else(|| lsearch_core::free_bytes(&self.cfg.data_dir()));
+        let free = s(&["free_bytes"]).as_u64().or_else(|| sift_core::free_bytes(&self.cfg.data_dir()));
         let mut info = column![
             text(format!("Index folder: {path}")),
             text(format!("Config file: {}", config::config_path().display())),
@@ -1020,13 +1020,13 @@ impl App {
         if let Some(why) = s(&["storage_limit"]).as_str() {
             info = info.push(text(format!("Crawling is stopped: {why}.")).style(text::danger));
         }
-        let env_locked = s(&["data_dir_from_env"]).as_bool() == Some(true) || std::env::var_os("LSEARCH_DATA").is_some();
+        let env_locked = s(&["data_dir_from_env"]).as_bool() == Some(true) || std::env::var_os("SIFT_DATA").is_some();
         let running = self.jobs.iter().any(|j| j.state == JobState::Running);
         let mv = column![
             text("Storage location").size(18),
             text("Pick a folder on any drive. The index is moved there (copied, then the old copy is removed) and used from then on. The folder must not already contain an index. Crawls must be stopped.").size(13),
             row![
-                text_input("D:\\local-search  or  /mnt/data/local-search", &self.new_dir).on_input(Message::NewDir),
+                text_input("D:\\sift  or  /mnt/data/sift", &self.new_dir).on_input(Message::NewDir),
                 button(text("Move index here")).style(button::primary).on_press_maybe((!self.busy && !running && !env_locked).then_some(Message::MoveStorage)),
             ]
             .spacing(8),
@@ -1034,7 +1034,7 @@ impl App {
         .spacing(8);
         let mut col = column![info, rule::horizontal(1), mv].spacing(14);
         if env_locked {
-            col = col.push(text("$LSEARCH_DATA is set, which overrides this setting.").style(text::danger));
+            col = col.push(text("$SIFT_DATA is set, which overrides this setting.").style(text::danger));
         }
         col = col.push(rule::horizontal(1));
         col = col.push(row![
@@ -1058,7 +1058,7 @@ impl App {
             field("Indexing memory, total (MB)", &f.writer_mb, Field::WriterMb),
             text(match f.writer_mb.trim().parse::<usize>() {
                 Ok(mb) => {
-                    let p = lsearch_core::index::writer_plan(mb.max(16));
+                    let p = sift_core::index::writer_plan(mb.max(16));
                     format!("Split over {} indexing threads x {} MB each (one thread holds under 4 GB). Applies after a server restart.", p.threads, p.per_thread_mb)
                 }
                 Err(_) => "Enter a number of MB.".into(),
