@@ -98,6 +98,8 @@ both paths. There are no API keys or other secrets anywhere.
 
 ## License
 
+Copyright (C) 2026 Pasquale Nicola Popolizio
+
 Sift is free software: you can redistribute it and/or modify it under the
 terms of the GNU Affero General Public License as published by the Free
 Software Foundation, either version 3 of the License, or (at your option) any
