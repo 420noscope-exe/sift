@@ -107,8 +107,9 @@ later version ([LICENSE](LICENSE), SPDX `AGPL-3.0-or-later`).
 
 Because Sift is a network service, AGPL section 13 applies: if you run a
 **modified** Sift that other people use over a network, you must offer them
-its source. Set `server.source_url` in the config to where your source lives;
-the search page links to it, and `/health` reports it.
+its source. `server.source_url` defaults to this repository
+(<https://github.com/420noscope-exe/sift>); point it at your fork if you change
+the code. The search page links to it, and `/health` reports it.
 
 All dependencies are under licences that can be combined with AGPL-3.0 (MIT,
 Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unicode-3.0, MPL-2.0 and similar; none

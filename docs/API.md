@@ -82,9 +82,9 @@ Full stored text of one indexed page (exact URL as returned by search).
 
 ### `GET /health`
 
-`{"status": "ok", "version": "0.1.0", "license": "AGPL-3.0-or-later", "source_url": null}`
+`{"status": "ok", "version": "0.1.0", "license": "AGPL-3.0-or-later", "source_url": "https://github.com/420noscope-exe/sift"}`
 
-`source_url` is `server.source_url` from the config (null when unset).
+`source_url` is `server.source_url` from the config (the official repository by default; null when set empty).
 
 ### `GET /`
 

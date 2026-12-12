@@ -173,7 +173,7 @@ port = 80
 default_limit = 10
 max_limit = 100
 remote_admin = false    # admin API from other machines
-source_url = ""         # where users get the source (AGPL-3.0 section 13); shown on the search page
+source_url = "https://github.com/420noscope-exe/sift"  # where users get the source (AGPL section 13); use your fork if modified
 
 [crawl]
 user_agent = "sift/0.1.0 (+personal crawler)"
