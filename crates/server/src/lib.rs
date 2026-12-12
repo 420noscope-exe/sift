@@ -64,7 +64,7 @@ pub fn router(engine: AppState) -> Router {
                 Json(json!({
                     "status": "ok",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "license": "AGPL-3.0-only",
+                    "license": "AGPL-3.0-or-later",
                     "source_url": (!src.is_empty()).then_some(src),
                 }))
             }),
@@ -392,7 +392,7 @@ fn home(source_url: &str) -> Html<String> {
 /// License notice, with the source link AGPL-3.0 section 13 asks for when set.
 fn footer(source_url: &str) -> String {
     let src = if source_url.is_empty() { String::new() } else { format!(" · <a href=\"{0}\">source code</a>", esc(source_url)) };
-    format!("<p class=s style=\"margin-top:3rem;font-size:.8rem\">Sift {} · AGPL-3.0{src}</p>", env!("CARGO_PKG_VERSION"))
+    format!("<p class=s style=\"margin-top:3rem;font-size:.8rem\">Sift {} · AGPL-3.0-or-later{src}</p>", env!("CARGO_PKG_VERSION"))
 }
 
 fn results_page(q: &str, r: &SearchResults) -> String {

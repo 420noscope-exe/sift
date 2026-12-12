@@ -98,8 +98,10 @@ both paths. There are no API keys or other secrets anywhere.
 
 ## License
 
-Sift is free software under the GNU Affero General Public License, version 3
-only ([LICENSE](LICENSE), SPDX `AGPL-3.0-only`).
+Sift is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version ([LICENSE](LICENSE), SPDX `AGPL-3.0-or-later`).
 
 Because Sift is a network service, AGPL section 13 applies: if you run a
 **modified** Sift that other people use over a network, you must offer them

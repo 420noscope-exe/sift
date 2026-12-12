@@ -82,7 +82,7 @@ Full stored text of one indexed page (exact URL as returned by search).
 
 ### `GET /health`
 
-`{"status": "ok", "version": "0.1.0", "license": "AGPL-3.0-only", "source_url": null}`
+`{"status": "ok", "version": "0.1.0", "license": "AGPL-3.0-or-later", "source_url": null}`
 
 `source_url` is `server.source_url` from the config (null when unset).
 
