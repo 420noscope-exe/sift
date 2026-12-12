@@ -1,1 +1,14 @@
 /target
+
+# Local data and secrets: never commit
+*.log
+.env
+.env.*
+*.pem
+*.key
+/config.toml
+/jobs/
+/sift-data/
+/index/
+*.json.bz2
+*.json.gz
