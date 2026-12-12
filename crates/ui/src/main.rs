@@ -56,6 +56,7 @@ struct Form {
     max_chars: String,
     max_index_gb: String,
     min_free_gb: String,
+    source_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +74,7 @@ enum Field {
     MaxChars,
     MaxIndexGb,
     MinFreeGb,
+    SourceUrl,
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +195,7 @@ fn form_of(c: &Config) -> Form {
         max_chars: c.storage.max_stored_chars.to_string(),
         max_index_gb: c.storage.max_index_gb.to_string(),
         min_free_gb: c.storage.min_free_gb.to_string(),
+        source_url: c.server.source_url.clone(),
     }
 }
 
@@ -205,6 +208,7 @@ fn apply_form(c: &Config, f: &Form) -> Result<Config, String> {
     c.server.port = p("port", &f.port)?;
     c.server.default_limit = p("results per page", &f.default_limit)?;
     c.server.remote_admin = f.remote_admin;
+    c.server.source_url = f.source_url.trim().to_string();
     c.crawl.user_agent = f.user_agent.trim().to_string();
     c.crawl.per_host_delay_ms = p("per-host delay", &f.delay_ms)?;
     c.crawl.concurrency = p("concurrency", &f.concurrency)?;
@@ -667,6 +671,7 @@ impl App {
                     Field::MaxChars => &mut s.max_chars,
                     Field::MaxIndexGb => &mut s.max_index_gb,
                     Field::MinFreeGb => &mut s.min_free_gb,
+                    Field::SourceUrl => &mut s.source_url,
                 } = v;
             }
             Message::RemoteAdmin(b) => self.form.remote_admin = b,
@@ -1070,6 +1075,8 @@ impl App {
             field("Port", &f.port, Field::Port),
             field("Results per page", &f.default_limit, Field::DefaultLimit),
             checkbox(f.remote_admin).label("Allow admin API from other machines").on_toggle(Message::RemoteAdmin),
+            field("Source code URL (AGPL)", &f.source_url, Field::SourceUrl),
+            text("If you run a modified Sift for other people, AGPL-3.0 asks you to offer them its source: the search page links here.").size(13),
             text("Crawler").size(18),
             field("User agent", &f.user_agent, Field::UserAgent),
             field("Delay per site (ms): sets crawl speed", &f.delay_ms, Field::DelayMs),

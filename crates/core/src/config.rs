@@ -69,6 +69,9 @@ pub struct ServerConfig {
     /// Allow admin endpoints from non-loopback clients. Off by default: when
     /// the API is exposed on a LAN, only searching is open to other hosts.
     pub remote_admin: bool,
+    /// Where users can get this server's source code (AGPL-3.0 section 13).
+    /// Shown on the search page and in /health. Empty = not shown.
+    pub source_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -121,7 +124,7 @@ impl Default for Config {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self { bind: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 80, default_limit: 10, max_limit: 100, remote_admin: false }
+        Self { bind: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 80, default_limit: 10, max_limit: 100, remote_admin: false, source_url: String::new() }
     }
 }
 

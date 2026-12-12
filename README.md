@@ -95,3 +95,19 @@ closest to the seed. It is no substitute for the settings above.
 Move the index to another drive from the UI's Storage tab (or
 `POST /api/v1/storage/move`). `$SIFT_CONFIG` and `$SIFT_DATA` override
 both paths. There are no API keys or other secrets anywhere.
+
+## License
+
+Sift is free software under the GNU Affero General Public License, version 3
+only ([LICENSE](LICENSE), SPDX `AGPL-3.0-only`).
+
+Because Sift is a network service, AGPL section 13 applies: if you run a
+**modified** Sift that other people use over a network, you must offer them
+its source. Set `server.source_url` in the config to where your source lives;
+the search page links to it, and `/health` reports it.
+
+All dependencies are under licences that can be combined with AGPL-3.0 (MIT,
+Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unicode-3.0, MPL-2.0 and similar; none
+is GPL-2.0-only or proprietary). [deny.toml](deny.toml) records the allowed
+list: `cargo deny check licenses` checks it.
+

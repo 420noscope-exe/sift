@@ -56,8 +56,19 @@ pub fn router(engine: AppState) -> Router {
         .route("/api/v1/shutdown", post(shutdown))
         .route_layer(middleware::from_fn_with_state(engine.clone(), admin_guard));
     Router::new()
-        .route("/", get(home))
-        .route("/health", get(|| async { Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") })) }))
+        .route("/", get(|State(e): State<AppState>| async move { home(&e.config().server.source_url) }))
+        .route(
+            "/health",
+            get(|State(e): State<AppState>| async move {
+                let src = e.config().server.source_url;
+                Json(json!({
+                    "status": "ok",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "license": "AGPL-3.0-only",
+                    "source_url": (!src.is_empty()).then_some(src),
+                }))
+            }),
+        )
         .route("/search", get(searxng_search))
         .route("/api/v1/search", get(search))
         .route("/api/v1/page", get(page))
@@ -112,9 +123,10 @@ async fn searxng_search(State(engine): State<AppState>, Query(p): Query<SearxPar
     let q = p.q.unwrap_or_default();
     let json_out = p.format.as_deref() == Some("json");
     if q.trim().is_empty() && !json_out {
-        return Ok(home().await.into_response());
+        return Ok(home(&engine.config().server.source_url).into_response());
     }
     let per_page = engine.config().server.default_limit;
+    let source_url = engine.config().server.source_url;
     let offset = p.pageno.unwrap_or(1).max(1).saturating_sub(1) * per_page;
     let q2 = q.clone();
     let r = tokio::task::spawn_blocking(move || run_search(&engine, &q2, None, offset)).await.map_err(|e| anyhow::anyhow!(e))??;
@@ -147,7 +159,7 @@ async fn searxng_search(State(engine): State<AppState>, Query(p): Query<SearxPar
         }))
         .into_response());
     }
-    Ok(Html(results_page(&q, &r)).into_response())
+    Ok(Html(results_page(&q, &r) + &footer(&source_url)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -373,8 +385,14 @@ fn form(q: &str) -> String {
     format!("<form action=\"/search\"><input name=\"q\" value=\"{}\" autofocus> <button>Search</button></form>", esc(q))
 }
 
-async fn home() -> Html<String> {
-    Html(format!("<!doctype html><meta charset=utf-8><title>Sift</title><style>{STYLE}</style><h1>Sift</h1>{}", form("")))
+fn home(source_url: &str) -> Html<String> {
+    Html(format!("<!doctype html><meta charset=utf-8><title>Sift</title><style>{STYLE}</style><h1>Sift</h1>{}{}", form(""), footer(source_url)))
+}
+
+/// License notice, with the source link AGPL-3.0 section 13 asks for when set.
+fn footer(source_url: &str) -> String {
+    let src = if source_url.is_empty() { String::new() } else { format!(" · <a href=\"{0}\">source code</a>", esc(source_url)) };
+    format!("<p class=s style=\"margin-top:3rem;font-size:.8rem\">Sift {} · AGPL-3.0{src}</p>", env!("CARGO_PKG_VERSION"))
 }
 
 fn results_page(q: &str, r: &SearchResults) -> String {

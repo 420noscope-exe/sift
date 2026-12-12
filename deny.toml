@@ -1,0 +1,29 @@
+# Dependency licence policy for Sift (AGPL-3.0-only).
+# Check with:  cargo install cargo-deny && cargo deny check licenses
+#
+# Everything allowed here can be combined into an AGPL-3.0 program:
+# permissive licences, Apache-2.0 (compatible with GPLv3/AGPLv3), and MPL-2.0
+# (its files stay MPL; section 3.3 allows combining with the AGPL).
+
+[licenses]
+allow = [
+    "AGPL-3.0-only",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+    "bzip2-1.0.6",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
