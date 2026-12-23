@@ -116,3 +116,6 @@ Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unicode-3.0, MPL-2.0 and similar; none
 is GPL-2.0-only or proprietary). [deny.toml](deny.toml) records the allowed
 list: `cargo deny check licenses` checks it.
 
+The UI embeds two fonts from [crates/ui/fonts](crates/ui/fonts): Open Sans
+(Apache-2.0) and Noto Sans Mono (SIL OFL 1.1). Their licences sit beside them.
+
