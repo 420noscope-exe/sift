@@ -10,6 +10,8 @@ Linux and Windows.
   imports, scheduled re-crawls, storage location and limits, and settings.
   It is not a search UI; search over HTTP.
 
+![The Sift desktop app on its Crawl and import page, with a crawl of three Rust sites running](docs/screenshots/showcase.png)
+
 Docs: [architecture](docs/ARCHITECTURE.md) · [HTTP API](docs/API.md)
 
 ## Build
