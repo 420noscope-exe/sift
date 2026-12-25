@@ -10,6 +10,8 @@ Linux and Windows.
   imports, scheduled re-crawls, storage location and limits, and settings.
   It is not a search UI; search over HTTP.
 
+![The Sift desktop app on its Crawl and import page, with a crawl of three Rust sites running](docs/screenshots/showcase.png)
+
 Docs: [architecture](docs/ARCHITECTURE.md) · [HTTP API](docs/API.md)
 
 ## Build
@@ -115,4 +117,7 @@ All dependencies are under licences that can be combined with AGPL-3.0 (MIT,
 Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unicode-3.0, MPL-2.0 and similar; none
 is GPL-2.0-only or proprietary). [deny.toml](deny.toml) records the allowed
 list: `cargo deny check licenses` checks it.
+
+The UI embeds two fonts from [crates/ui/fonts](crates/ui/fonts): Open Sans
+(Apache-2.0) and Noto Sans Mono (SIL OFL 1.1). Their licences sit beside them.
 
