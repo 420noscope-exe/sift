@@ -34,6 +34,13 @@ headless on a server), and a UI crash never touches the index. When the
 daemon is stopped, the UI edits the config file directly and can move the
 index itself; it can also start the daemon as a child process.
 
+### How the UI is styled
+
+The UI follows the Popolo Technologies design system. `theme.rs` holds its six
+base colors, type sizes and widths; Iced derives the other shades, and a test
+checks them against the design tokens. `view.rs` lays out the sidebar and the
+five pages. Fonts are embedded, so the app looks the same on Linux and Windows.
+
 ## Data flow
 
 1. **Crawl job** (`POST /api/v1/crawl` or the Crawl tab): seed URLs, max
